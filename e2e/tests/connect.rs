@@ -12,8 +12,8 @@
 mod common;
 
 use common::*;
-use payroof_wallet_core::ffi::Wallet;
 use serde_json::Value;
+use wallet::ffi::Wallet;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_store_made_on_stors_page_is_connected_with_a_key_from_the_wallet() {

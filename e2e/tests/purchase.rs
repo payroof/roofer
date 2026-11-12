@@ -34,10 +34,9 @@ async fn a_purchase_on_a_stor_storefront_pays_the_merchants_own_address() {
     let eth = anvil.native();
     let merchant = Merchant::open(&payroof, &stor, &app, &memory, &[(&eth, "3000")], None).await;
     let origin = stor.clone();
-    let info: serde_json::Value = blocking(move || {
-        serde_json::from_str(&payroof_wallet_core::ffi::stor_info(origin).unwrap()).unwrap()
-    })
-    .await;
+    let info: serde_json::Value =
+        blocking(move || serde_json::from_str(&wallet::ffi::stor_info(origin).unwrap()).unwrap())
+            .await;
     assert_eq!(info["share_with"], "stor@example.iam.gserviceaccount.com");
     assert_eq!(
         info["store_url"]

@@ -8,8 +8,8 @@
 mod common;
 
 use common::*;
-use payroof_wallet_core::ffi::Wallet;
 use serde_json::{Value, json};
+use wallet::ffi::Wallet;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn max_for_the_networks_coin_is_what_review_accepts() {

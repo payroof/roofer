@@ -3,7 +3,6 @@
 //! merchant's Payroof Wallet and customers' browsers.
 #![allow(dead_code)]
 
-use payroof_wallet_core::ffi::Wallet;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -14,6 +13,7 @@ use stortop::source::{
     Change, Failure, Fut, Source,
     sheet::{Cell, Tab},
 };
+use wallet::ffi::Wallet;
 use zeroize::Zeroizing;
 
 /// The merchant's recovery words. Anvil's accounts come from other words, so no
@@ -779,7 +779,7 @@ impl Merchant {
     ) -> Merchant {
         // SAFETY: set before the Wallet core reads the environment, by every test alike.
         unsafe { std::env::set_var("PAYROOF_WALLET_LOCAL_DEVELOPMENT", "1") };
-        assert!(payroof_wallet_core::ffi::local_development_enabled());
+        assert!(wallet::ffi::local_development_enabled());
         let (p, s) = (payroof.to_string(), stor.to_string());
         let (wallet, created, receive) = blocking(move || {
             let wallet = Wallet::create(MERCHANT_MNEMONIC.into(), PIN.into()).expect("wallet");
