@@ -132,6 +132,11 @@ async fn a_store_made_on_stors_page_is_connected_with_a_key_from_the_wallet() {
         .unwrap();
     memory.set("Tokens", row, 4, "3000");
     stortop::source::sync(&app, &store).await.expect("sync");
+    // Every sample product Stor wrote below the Catalog's header is live.
+    let products = memory.tab("Catalog").rows.len() - 1;
     let status = &memory.tab("Payments").rows[3][1];
-    assert!(status.starts_with("Live · 32 products"), "{status}");
+    assert!(
+        status.starts_with(&format!("Live · {products} products")),
+        "{status}"
+    );
 }

@@ -5,19 +5,36 @@
 `roofer` starts an Anvil chain, Payroof, Stor and the isolated Payroof Wallet on your
 machine, acts as the faucet, and runs the end-to-end tests of the three projects together.
 
-- One-command local stack: `roofer up` builds and starts everything, `roofer down` stops it.
-- Built-in faucet: fund addresses, send ETH or tokens, deploy new ERC-20s, mine blocks.
-- Real-device ready: build and launch the Wallet on a paired iPhone.
-- End-to-end tests and hardened container checks across Payroof, Stor and the Wallet.
-- A guided walkthrough: `roofer guide`.
+```text
+                 roofer  (up, down, status, logs, e2e)
+                                  |
+     +----------+----------+-----+-----+-----------+
+     |          |          |           |           |
+   Anvil     Payroof      Stor       Wallet      faucet
+   chain     payments    stores    (macOS/iOS)  fund, send,
+     ^          |  ^        |           |        mine, tokens
+     |          |  +--------+-----------+
+     |          |   webhooks   project, store, collect
+     +----------+--- customers pay, Payroof watches the chain
+```
+
+| You want to | Run |
+| --- | --- |
+| Start or stop the local stack | `roofer up`, `roofer down` |
+| Get test money and tokens | `roofer fund`, `roofer send`, `roofer token add` |
+| Try it on an iPhone | `roofer ios` |
+| Check the projects work together (purchases, holdings, Send) | `roofer e2e`, `roofer docker` |
+| Be walked through it | `roofer guide` |
 
 ## Requirements
 
-- Rust toolchain (see [`rust-toolchain.toml`](rust-toolchain.toml)) and `lsof`
-- [Foundry](https://getfoundry.sh) (`anvil`, `cast`) and `solc`
-- The Payroof workspace: sibling checkouts `payroof/`, `stor/` and `wallet/` next to `roofer/`
-- macOS with Xcode and `xcodegen` for the Wallet apps (skip with `--no-wallet`)
-- Docker, only for `roofer docker`
+| Needed for | Requirement |
+| --- | --- |
+| Everything | Rust 1.100.1 (pinned in [`rust-toolchain.toml`](rust-toolchain.toml)) and `lsof` |
+| Chain and tokens | [Foundry](https://getfoundry.sh) (`anvil`, `cast`) and `solc` |
+| The stack | Sibling checkouts `payroof/`, `stor/` and `wallet/` next to `roofer/` |
+| Wallet apps | macOS with Xcode and `xcodegen` (skip with `--no-wallet`) |
+| `roofer docker` | Docker |
 
 ## Install
 
@@ -50,7 +67,7 @@ roofer down      # stop everything (chain state is kept)
 - [Commands](docs/commands.md)
 - [Environment variables](docs/environment.md)
 - [iOS and Apple signing](docs/ios.md)
-- [End-to-end tests](docs/e2e.md)
+- [End-to-end tests](docs/e2e.md): a purchase, a busy marketplace, and the holdings index with Send from many payment addresses
 - [Workspace layout](docs/workspace.md)
 - [Troubleshooting](docs/troubleshooting.md)
 

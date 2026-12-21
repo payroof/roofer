@@ -10,7 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use stortop::source::{
-    Change, Failure, Fut, Source,
+    Change, Download, Failure, File, Fut, Source,
     sheet::{Cell, Tab},
 };
 use wallet::ffi::Wallet;
@@ -121,6 +121,7 @@ fn render(cell: &Cell) -> String {
         Cell::Header(s) | Cell::Text(s) | Cell::Formula(s) => s.clone(),
         Cell::Number(n) => n.to_string(),
         Cell::Date(d) => d.to_string(),
+        Cell::Check(ticked) => ticked.to_string(),
     }
 }
 impl Source for Memory {
@@ -142,6 +143,29 @@ impl Source for Memory {
                 .cloned()
                 .ok_or_else(|| Failure::Unreachable.into())
         })
+    }
+    fn rows<'a>(
+        &'a self,
+        id: &'a str,
+        tab: i64,
+        start: usize,
+        count: usize,
+    ) -> Fut<'a, Vec<Vec<String>>> {
+        Box::pin(async move {
+            let sheets = self.sheets.lock().unwrap();
+            let tab = sheets
+                .get(id)
+                .and_then(|tabs| tabs.iter().find(|t| t.id == tab))
+                .ok_or(Failure::Unreachable)?;
+            Ok(tab.rows.iter().skip(start).take(count).cloned().collect())
+        })
+    }
+    /// The tests share no Drive files with Stor.
+    fn file<'a>(&'a self, _id: &'a str) -> Fut<'a, File> {
+        Box::pin(async { Err(Failure::Unreachable.into()) })
+    }
+    fn download<'a>(&'a self, _id: &'a str, _range: Option<&'a str>) -> Fut<'a, Download> {
+        Box::pin(async { Err(Failure::Unreachable.into()) })
     }
     fn apply<'a>(&'a self, id: &'a str, changes: &'a [Change]) -> Fut<'a, ()> {
         Box::pin(async move {
@@ -267,6 +291,12 @@ impl Anvil {
                 json!([{"from": from, "to": token, "data": data}]),
             )
             .await;
+        hash.as_str().unwrap().to_string()
+    }
+    /// Submits a coin transfer without waiting for it to be mined; returns its hash.
+    pub async fn submit_native(&self, from: &str, to: &str, wei: u128) -> String {
+        let tx = json!({"from": from, "to": to, "value": format!("0x{wei:x}")});
+        let hash = self.rpc("eth_sendTransaction", json!([tx])).await;
         hash.as_str().unwrap().to_string()
     }
     pub async fn receipt(&self, hash: &str) -> Value {
@@ -816,6 +846,8 @@ impl Merchant {
         }
         if let Some(catalog) = catalog {
             memory.replace_rows("Catalog", catalog);
+            // Stor's sample Content row for members names a sample product.
+            memory.replace_rows("Content", Vec::new());
         }
         let merchant = Merchant {
             wallet,
@@ -830,45 +862,38 @@ impl Merchant {
     pub async fn sync(&self, app: &stortop::App) {
         stortop::source::sync(app, &self.store).await.expect("sync");
     }
-    /// Finds every address the project handed out (the Wallet adds them to account 0
-    /// and derives each itself); returns path → address.
+    /// Reads the project's whole payment feed. The Wallet keeps only how far it read, so
+    /// each payment address is derived from that: returns path → address of every index
+    /// below it, each checked against the account's own derivation.
     pub async fn discover(&self) -> HashMap<String, String> {
         let (wallet, payroof) = (self.wallet.clone(), self.payroof.clone());
         blocking(move || {
-            let page: Value = serde_json::from_str(
-                &wallet
-                    .sync(payroof, PROJECT.into(), 0, String::new(), "all".into())
-                    .expect("sync paths"),
-            )
-            .unwrap();
-            let projects: Value = serde_json::from_str(&wallet.public_json().unwrap()).unwrap();
-            let account = projects["visible"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|p| p["slot"] == 0)
-                .unwrap()
-                .clone();
+            let mut added = 0;
+            let next_index = loop {
+                let page: Value = serde_json::from_str(
+                    &wallet
+                        .sync(payroof.clone(), PROJECT.into(), 0, "all".into())
+                        .expect("sync paths"),
+                )
+                .unwrap();
+                added += page["added"].as_u64().unwrap();
+                if page["more"] != true {
+                    break page["next_index"].as_u64().unwrap();
+                }
+            };
+            assert!(next_index >= added, "{added} new of {next_index}");
+            // The Wallet stores no payment address, not even in its public state.
+            let stored = wallet.public_json().unwrap();
+            assert!(!stored.contains("m/44'/60'/0'/1/"), "stored: {stored}");
             let mut found = HashMap::new();
-            for (path, address) in page["addresses"].as_object().unwrap() {
-                assert!(
-                    path.starts_with("m/44'/60'/0'/1/"),
-                    "payment branch: {path}"
-                );
+            for index in 0..next_index {
+                let path = format!("m/44'/60'/0'/1/{index}");
                 let derived: Value =
                     serde_json::from_str(&wallet.exact_path(path.clone()).unwrap()).unwrap();
-                assert!(
-                    derived["address"]
-                        .as_str()
-                        .unwrap()
-                        .eq_ignore_ascii_case(address.as_str().unwrap()),
-                    "the Wallet derives {path} itself"
+                found.insert(
+                    path,
+                    derived["address"].as_str().unwrap().to_ascii_lowercase(),
                 );
-                assert!(
-                    account["paths"].as_array().unwrap().contains(&json!(path)),
-                    "{path} added to the account: {account}"
-                );
-                found.insert(path.clone(), address.as_str().unwrap().to_ascii_lowercase());
             }
             found
         })
@@ -943,4 +968,33 @@ impl Hook {
             .status()
             .as_u16()
     }
+}
+
+// ------------------------------------------------------------------ sending
+
+/// Remembers every state the Wallet core asks the host to keep for a send in progress.
+#[derive(Default)]
+pub struct Journal {
+    pub states: Mutex<Vec<String>>,
+}
+impl wallet::ffi::SendJournal for Journal {
+    fn record(&self, state_json: String) -> bool {
+        self.states.lock().unwrap().push(state_json);
+        true
+    }
+}
+
+/// Confirms the reviewed plan and calls `send_round` until the run is finished. Blocking:
+/// use it inside [`blocking`]. Returns the last progress.
+pub fn run_send(wallet: &Wallet, journal: Arc<Journal>) -> Value {
+    wallet.send_confirm(true).expect("confirm");
+    for _ in 0..600 {
+        let progress: Value =
+            serde_json::from_str(&wallet.send_round(journal.clone()).expect("send_round")).unwrap();
+        if progress["finished"] == true {
+            return progress;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    panic!("the send did not finish");
 }

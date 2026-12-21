@@ -219,6 +219,11 @@ async fn setup() -> World {
                 format!("A test {sku}"),
                 price.to_string(),
                 stock.to_string(),
+                // Access, From, Until, Ask and Images stay empty; Delivery is the last column.
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
                 String::new(),
                 format!("code-{sku}"),
             ]
@@ -418,6 +423,35 @@ async fn races(w: &World) -> Open {
     open
 }
 
+/// An order whose payment came in another asset or network: counted for nothing and
+/// listed as `stray`. Once the stray transfer is confirmed the seller is told to refund
+/// it, but the order stays `awaiting_payment` and a correct payment still pays it.
+async fn review_stray(c: &Customer, order: &Value, asset: &str) {
+    let view = eventually("the stray payment confirmed", 30, || async {
+        let view = c.order(&id(order)).await;
+        (view["stray"][0]["confirmed"] == true).then_some(view)
+    })
+    .await;
+    assert_eq!(view["status"], "awaiting_payment", "{view}");
+    assert_eq!(view["paid"], "0", "{view}");
+    assert_eq!(view["stray"].as_array().unwrap().len(), 1, "{view}");
+    assert_eq!(view["stray"][0]["asset"], asset, "{view}");
+    assert_eq!(
+        view["stray"][0]["amount"],
+        amount(order).to_string(),
+        "{view}"
+    );
+}
+
+/// The right payment that follows a stray one pays the order in full and delivers it,
+/// the stray transfer staying listed for the seller to refund.
+async fn delivered_after_stray(c: &Customer, order: &Value) -> Value {
+    let view = c.wait_status(&id(order), "delivered", 60).await;
+    assert_eq!(view["paid"], amount(order).to_string(), "{view}");
+    assert_eq!(view["stray"].as_array().unwrap().len(), 1, "{view}");
+    view
+}
+
 /// Orders that got paid: (customer, order view once settled).
 type Paid = Vec<(usize, Value)>;
 
@@ -490,17 +524,17 @@ async fn payments(w: &World, open: Open) -> Paid {
     paid.push((3, c3.wait_status(&id(&o), "delivered", 60).await));
 
     // Customer 4: a poster in POL, first paid in BNB by mistake (the same number of
-    // units), then in POL. The BNB is not counted.
+    // units), then in POL. The BNB is not counted: it is listed as stray (the seller is
+    // told to refund it) and the order stays awaiting payment. The POL that follows pays
+    // it and the order is delivered.
     let c4 = w.customer(4).await;
     c4.add("poster", 1).await.ok();
     let o = c4.checkout(&t.pol.asset, &["poster"]).await.ok();
     w.pay(4, &t.bnb.asset, &address(&o), amount(&o)).await;
     tokio::time::sleep(Duration::from_secs(5)).await;
-    let still = c4.order(&id(&o)).await;
-    assert_eq!(still["status"], "awaiting_payment", "{still}");
-    assert_eq!(still["paid"], "0");
+    review_stray(&c4, &o, &t.bnb.asset).await;
     w.pay(4, &t.pol.asset, &address(&o), amount(&o)).await;
-    paid.push((4, c4.wait_status(&id(&o), "delivered", 60).await));
+    paid.push((4, delivered_after_stray(&c4, &o).await));
 
     // Customer 5: a bag with no token in common (lamp: POL or BNB; font: USDC) is two
     // payments.
@@ -547,16 +581,16 @@ async fn payments(w: &World, open: Open) -> Paid {
     assert_eq!(done["delivery"].as_array().unwrap().len(), 5);
     paid.push((6, done));
 
-    // Customer 7: a mug in USDC on chain A, paid on chain B first (not counted), then
-    // on chain A.
+    // Customer 7: a mug in USDC on chain A, paid on chain B first (not counted, stray),
+    // then on chain A (counted, delivered).
     let c7 = w.customer(7).await;
     c7.add("mug", 1).await.ok();
     let o = c7.checkout(&t.usdc.asset, &["mug"]).await.ok();
     w.pay(7, &t.usdc_b.asset, &address(&o), amount(&o)).await;
     tokio::time::sleep(Duration::from_secs(5)).await;
-    assert_eq!(c7.order(&id(&o)).await["paid"], "0");
+    review_stray(&c7, &o, &t.usdc_b.asset).await;
     w.pay(7, &t.usdc.asset, &address(&o), amount(&o)).await;
-    paid.push((7, c7.wait_status(&id(&o), "delivered", 60).await));
+    paid.push((7, delivered_after_stray(&c7, &o).await));
 
     // Customer 8: a sticker in BNB in three transfers, sent at once (one block).
     let c8 = w.customer(8).await;
@@ -681,15 +715,19 @@ async fn webhooks(w: &World, settled: &Paid) {
     let c = w.customer(16).await;
     c.add("pin", 1).await.ok();
     let o = c.checkout(&t.usdc.asset, &["pin"]).await.ok();
+    let event_for =
+        |reference: &Value, id: &str, address: &str, asset: &str, amount: u128, project: &str| {
+            json!({
+                "id": id, "event": "confirmed", "transfer": format!("tr_{id}"),
+                "project": project, "reference": reference["id"], "chain": w.a.chain,
+                "asset": asset, "address": address,
+                "transaction": format!("0x{}", "ab".repeat(32)), "amount": amount.to_string(),
+                "block": {"height": "1", "hash": format!("0x{}", "cd".repeat(32))}
+            })
+            .to_string()
+        };
     let event = |id: &str, address: &str, asset: &str, amount: u128, project: &str| {
-        json!({
-            "id": id, "event": "confirmed", "transfer": format!("tr_{id}"),
-            "project": project, "reference": o["id"], "chain": w.a.chain,
-            "asset": asset, "address": address,
-            "transaction": format!("0x{}", "ab".repeat(32)), "amount": amount.to_string(),
-            "block": {"height": "1", "hash": format!("0x{}", "cd".repeat(32))}
-        })
-        .to_string()
+        event_for(&o, id, address, asset, amount, project)
     };
     let good = event(
         "evt_forged1",
@@ -737,7 +775,7 @@ async fn webhooks(w: &World, settled: &Paid) {
         "elsewhere",
     );
     assert_eq!(hook.post("evt_forged2", &foreign, None, None).await, 400);
-    // Signed, but to another address or in another token: recorded, not counted.
+    // Signed, but to another address (ignored) or in another token (stray, not counted).
     let elsewhere = event(
         "evt_forged3",
         "0x1111111111111111111111111111111111111111",
@@ -746,19 +784,30 @@ async fn webhooks(w: &World, settled: &Paid) {
         &hook.project,
     );
     assert_eq!(hook.post("evt_forged3", &elsewhere, None, None).await, 204);
-    let token = event(
-        "evt_forged4",
-        &address(&o),
-        &t.usdt.asset,
-        amount(&o),
-        &hook.project,
-    );
-    assert_eq!(hook.post("evt_forged4", &token, None, None).await, 204);
     let view = c.order(&id(&o)).await;
     assert_eq!(
         (view["status"].as_str(), view["paid"].as_str()),
         (Some("awaiting_payment"), Some("0"))
     );
+    // In another token: recorded as stray and counted for nothing; the order keeps
+    // waiting (on an order of its own, so the one above stays in its window).
+    let other = w.customer(18).await;
+    other.add("pin", 1).await.ok();
+    let stray = other.checkout(&t.usdc.asset, &["pin"]).await.ok();
+    let token = event_for(
+        &stray,
+        "evt_forged4",
+        &address(&stray),
+        &t.usdt.asset,
+        amount(&stray),
+        &hook.project,
+    );
+    assert_eq!(hook.post("evt_forged4", &token, None, None).await, 204);
+    review_stray(&other, &stray, &t.usdt.asset).await;
+    // The order keeps waiting; when its window ends with a confirmed stray payment on it,
+    // it is left to the seller (to refund it) rather than expired.
+    w.end_window(&id(&stray)).await;
+    other.wait_status(&id(&stray), "manual_review", 30).await;
 
     // A paid order's real event, replayed: accepted once, counted once.
     let (n, done) = &settled[0];
@@ -870,27 +919,69 @@ async fn books(w: &World) {
             );
         }
     }
-    // History: one row per line of every paid order, each once.
-    let lines: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(json_array_length(items_json)),0) FROM orders
-         WHERE status IN ('delivered','late_payment')",
+    // History: a row per line of an order for each status it reached (delivered, late
+    // payment, manual review), each once, and one row for each confirmed stray payment
+    // (to refund). The orders' own statuses say which rows must exist; an order that was
+    // reviewed and then paid has its review row as well.
+    let lines: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT o.id, o.status, json_extract(j.value,'$.sku')
+         FROM orders o, json_each(o.items_json) j
+         WHERE o.status IN ('delivered','late_payment','manual_review')",
     )
-    .fetch_one(db)
+    .fetch_all(db)
     .await
     .unwrap();
+    let has = |rows: &[Vec<String>], (order, status, sku): &(String, String, String)| {
+        let status = status.replace('_', " ");
+        rows.iter()
+            .any(|r| r[1] == *order && r[2] == *sku && r[8] == status)
+    };
+    // History is written a little after the status changes.
     let history = eventually("History rows", 30, || async {
         let rows = w.memory.tab("History").rows;
-        (rows.len() as i64 > lines).then_some(rows)
+        lines.iter().all(|line| has(&rows, line)).then_some(rows)
     })
     .await;
-    assert_eq!(history.len() as i64 - 1, lines, "{history:?}");
+    let earlier_reviews = history
+        .iter()
+        .skip(1)
+        .filter(|r| {
+            r[8] == "manual review"
+                && !lines
+                    .iter()
+                    .any(|(order, status, _)| *order == r[1] && status == "manual_review")
+        })
+        .count();
+    assert!(
+        earlier_reviews > 0,
+        "an order reviewed, then paid: {history:?}"
+    );
+    let strays: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM stray_payments WHERE confirmed=1")
+        .fetch_one(db)
+        .await
+        .unwrap();
+    assert!(strays >= 3, "the strays of customers 4, 7 and 18: {strays}");
+    assert_eq!(
+        history.iter().filter(|r| r[8] == "stray payment").count() as i64,
+        strays,
+        "{history:?}"
+    );
+    assert_eq!(
+        history.len() as i64 - 1,
+        lines.len() as i64 + earlier_reviews as i64 + strays,
+        "{history:?}"
+    );
     let mut seen = std::collections::HashSet::new();
     for row in &history[1..] {
         assert!(
-            seen.insert((row[1].clone(), row[2].clone())),
+            seen.insert((row[1].clone(), row[2].clone(), row[8].clone())),
             "duplicate {row:?}"
         );
     }
+    assert!(
+        history.iter().any(|r| r[8] == "manual review"),
+        "a manual review is in History"
+    );
     assert!(
         history.iter().any(|r| r[8] == "late payment"),
         "a late payment is in History"
@@ -984,7 +1075,27 @@ async fn wallet(w: &World, paid: &Paid) {
         total
     };
     let treasury = "0x2222222222222222222222222222222222222222";
-    let plan = plan_send(w, 0, &t.usdt.asset, treasury, usdt_total, None).await;
+    // The holdings index lists the addresses holding USDT, so the addresses customers paid
+    // ETH to are not among the sources: the merchant's own Receive address pays the gas.
+    w.a.set_balance(&m.receive, ETHER).await;
+    // Payroof has to have confirmed what customers paid before it can list it.
+    eventually("USDT in the holdings index", 60, || async {
+        let wallet = m.wallet.clone();
+        let origin = m.payroof.clone();
+        let totals: Value = serde_json::from_str(
+            &blocking(move || wallet.holdings(origin, PROJECT.into()).unwrap()).await,
+        )
+        .unwrap();
+        totals["assets"]
+            .as_array()?
+            .iter()
+            .any(|a| {
+                a["asset"] == t.usdt.asset.as_str() && a["total"] == usdt_total.to_string().as_str()
+            })
+            .then_some(())
+    })
+    .await;
+    let plan = plan_send(w, 0, &t.usdt, treasury, usdt_total, None, true).await;
     let plan = plan.get("plan").unwrap_or_else(|| panic!("{plan}")).clone();
     let kinds: Vec<&str> = plan["steps"]
         .as_array()
@@ -1005,36 +1116,60 @@ async fn wallet(w: &World, paid: &Paid) {
     treasury_sends(w).await;
 }
 
+/// Opens a send session of `token` from account `slot` and plans `amount` of it (the
+/// Wallet core's one Send). With `indexed` the session reads the project's holdings index
+/// and says so. Returns the plan, or the problem.
 async fn plan_send(
     w: &World,
     slot: u32,
-    asset: &str,
+    token: &Token,
     to: &str,
     amount: u128,
     prefer: Option<&str>,
+    indexed: bool,
 ) -> Value {
     let (wallet, rpc) = (w.merchant.wallet.clone(), w.a.url.clone());
-    let request = json!({"chain": w.a.chain, "asset": asset, "to": to,
-                         "amount": amount.to_string(), "slot": slot, "prefer": prefer})
-    .to_string();
+    let mut open = json!({"chain": w.a.chain, "asset": token.asset,
+                          "decimals": token.decimals, "slot": slot});
+    if indexed {
+        open["payroof"] = json!({"origin": w.merchant.payroof, "project": PROJECT});
+    }
+    let request = json!({"to": to, "amount": amount.to_string(), "prefer": prefer}).to_string();
     blocking(move || {
-        serde_json::from_str(&wallet.plan_send(rpc, request, false).expect("plan")).unwrap()
+        let opened: Value = serde_json::from_str(
+            &wallet
+                .send_open(rpc, open.to_string(), false)
+                .expect("open"),
+        )
+        .unwrap();
+        assert_eq!(opened["source"], if indexed { "index" } else { "local" });
+        serde_json::from_str(&wallet.send_plan(request).expect("plan")).unwrap()
     })
     .await
 }
 
-/// Confirms the reviewed plan and runs its steps in order, each once mined.
+/// Confirms the reviewed plan and runs it in rounds until it is finished; every step
+/// must be mined successfully, each within the fee that was reviewed.
 async fn execute(w: &World, anvil: &Anvil, plan: &Value) {
     let wallet = w.merchant.wallet.clone();
-    blocking(move || wallet.confirm_plan(true).unwrap()).await;
-    for index in 0..plan["steps"].as_array().unwrap().len() {
-        let wallet = w.merchant.wallet.clone();
-        let hash = blocking(move || wallet.execute_step(index as u32))
-            .await
-            .unwrap_or_else(|e| panic!("step {index}: {e:?} in {plan}"));
-        let receipt = anvil.receipt(&hash).await;
-        assert_eq!(receipt["status"], "0x1", "step {index}: {receipt}");
+    let journal = Arc::new(Journal::default());
+    let progress = blocking(move || run_send(&wallet, journal)).await;
+    assert_eq!(progress["failed"], 0, "{progress} in {plan}");
+    let steps = plan["steps"].as_array().unwrap();
+    let states = progress["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), states.len(), "{progress}");
+    let mut fees = 0;
+    for (step, state) in steps.iter().zip(states) {
+        assert_eq!(state["state"], "confirmed", "{state} in {plan}");
+        let receipt = anvil.receipt(state["detail"].as_str().unwrap()).await;
+        assert_eq!(receipt["status"], "0x1", "{receipt}");
+        let fee = quantity(&receipt["gasUsed"]) * quantity(&receipt["effectiveGasPrice"]);
+        let ceiling: u128 = step["maximum_fee"].as_str().unwrap().parse().unwrap();
+        assert!(fee <= ceiling, "fee {fee} above the reviewed {ceiling}");
+        fees += fee;
     }
+    let ceiling: u128 = plan["maximum_fee"].as_str().unwrap().parse().unwrap();
+    assert!(fees <= ceiling, "fees {fees} above the reviewed {ceiling}");
 }
 
 /// The scenario from the brief: 9 tokens from addresses holding 1.3, 3.5, 5.8, 2.1 and
@@ -1073,7 +1208,7 @@ async fn treasury_sends(w: &World) {
         w.a.set_balance(&addresses[4].1, ETHER / 10).await;
 
         // Too much: the problem says how much there is.
-        let problem = plan_send(w, slot, &token.asset, recipient, token.units("19.2"), None).await;
+        let problem = plan_send(w, slot, token, recipient, token.units("19.2"), None, false).await;
         assert_eq!(
             problem["problem"]["code"], "insufficient_funds",
             "{problem}"
@@ -1084,10 +1219,11 @@ async fn treasury_sends(w: &World) {
         let preferred = plan_send(
             w,
             slot,
-            &token.asset,
+            token,
             recipient,
             token.units("9"),
             Some(&addresses[0].0),
+            false,
         )
         .await;
         let sources: Vec<String> = preferred["plan"]["sources"]
@@ -1100,7 +1236,7 @@ async fn treasury_sends(w: &World) {
 
         // The plan: the fewest sources (6.4, then 2.6 of the 5.8); the 6.4 address pays
         // its own gas and sponsors the other.
-        let plan = plan_send(w, slot, &token.asset, recipient, token.units("9"), None).await;
+        let plan = plan_send(w, slot, token, recipient, token.units("9"), None, false).await;
         let plan = plan.get("plan").unwrap_or_else(|| panic!("{plan}")).clone();
         let sources: Vec<(String, String)> = plan["sources"]
             .as_array()
@@ -1122,7 +1258,7 @@ async fn treasury_sends(w: &World) {
             "{} {plan}",
             token.symbol
         );
-        assert_eq!(plan["sponsor"]["address"], addresses[4].1);
+        assert_eq!(plan["gas_payers"][0]["address"], addresses[4].1, "{plan}");
         let kinds: Vec<&str> = plan["steps"]
             .as_array()
             .unwrap()
@@ -1160,11 +1296,11 @@ async fn treasury_sends(w: &World) {
         for (_, a) in &addresses {
             w.a.set_balance(a, 0).await;
         }
-        let stuck = plan_send(w, slot, &token.asset, recipient, token.units("3"), None).await;
+        let stuck = plan_send(w, slot, token, recipient, token.units("3"), None, false).await;
         let code = stuck["problem"]["code"]
             .as_str()
             .unwrap_or_default()
             .to_string();
-        assert_eq!(code, "no_sponsor", "{}: {stuck}", token.symbol);
+        assert_eq!(code, "no_gas_payer", "{}: {stuck}", token.symbol);
     }
 }

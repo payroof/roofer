@@ -38,37 +38,46 @@ async fn max_for_the_networks_coin_is_what_review_accepts() {
     // No new blocks meanwhile, so every quote below sees the same base fee.
     anvil.mining(false).await;
     let recipient = "0x3333333333333333333333333333333333333333";
-    let request = |to: &str, amount: u128| {
-        json!({"chain": anvil.chain, "asset": anvil.native(), "to": to,
-               "amount": amount.to_string(), "slot": 0, "prefer": null})
-        .to_string()
+    // One send session for the network's coin; the plans below are all made from it.
+    let (w, rpc, open) = (
+        wallet.clone(),
+        anvil.url.clone(),
+        json!({"chain": anvil.chain, "asset": anvil.native(), "decimals": 18, "slot": 0})
+            .to_string(),
+    );
+    let opened: Value =
+        serde_json::from_str(&blocking(move || w.send_open(rpc, open, false).unwrap()).await)
+            .unwrap();
+    assert_eq!(opened["source"], "local", "no project is connected");
+    let plan = |request: Value| {
+        let w = wallet.clone();
+        async move {
+            let answer =
+                blocking(move || w.send_plan(request.to_string()).expect("send_plan")).await;
+            serde_json::from_str::<Value>(&answer).unwrap()
+        }
     };
 
     // Max needs no recipient yet.
-    let (w, rpc, r) = (wallet.clone(), anvil.url.clone(), request("", 1));
-    let maximum: Value =
-        serde_json::from_str(&blocking(move || w.send_maximum(rpc, r, false).unwrap()).await)
-            .unwrap();
-    let maximum: u128 = maximum["maximum"].as_str().unwrap().parse().unwrap();
+    let maximum = plan(json!({"to": "", "all": true})).await;
+    let maximum: u128 = maximum["plan"]["amount"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{maximum}"))
+        .parse()
+        .unwrap();
     assert!(0 < maximum && maximum < total, "{maximum} of {total}");
 
     // Review takes exactly that much, and what is left over is exactly its fees.
-    let (w, rpc, r) = (
-        wallet.clone(),
-        anvil.url.clone(),
-        request(recipient, maximum),
-    );
-    let plan: Value =
-        serde_json::from_str(&blocking(move || w.plan_send(rpc, r, false).unwrap()).await).unwrap();
-    let plan = plan.get("plan").unwrap_or_else(|| panic!("{plan}"));
-    assert_eq!(plan["amount"], maximum.to_string());
+    let reviewed = plan(json!({"to": recipient, "amount": maximum.to_string()})).await;
+    let reviewed = reviewed.get("plan").unwrap_or_else(|| panic!("{reviewed}"));
+    assert_eq!(reviewed["amount"], maximum.to_string());
     assert_eq!(
-        plan["steps"].as_array().unwrap().len(),
+        reviewed["steps"].as_array().unwrap().len(),
         2,
         "both addresses send"
     );
     assert_eq!(
-        plan["maximum_fee"]
+        reviewed["maximum_fee"]
             .as_str()
             .unwrap()
             .parse::<u128>()
@@ -77,16 +86,10 @@ async fn max_for_the_networks_coin_is_what_review_accepts() {
         "nothing left but the fees"
     );
     let w = wallet.clone();
-    blocking(move || w.confirm_plan(false).unwrap()).await;
+    blocking(move || w.send_confirm(false).unwrap()).await;
 
     // One wei more is refused, naming the same maximum.
-    let (w, rpc, r) = (
-        wallet.clone(),
-        anvil.url.clone(),
-        request(recipient, maximum + 1),
-    );
-    let refused: Value =
-        serde_json::from_str(&blocking(move || w.plan_send(rpc, r, false).unwrap()).await).unwrap();
+    let refused = plan(json!({"to": recipient, "amount": (maximum + 1).to_string()})).await;
     assert_eq!(
         refused["problem"]["code"], "insufficient_funds",
         "{refused}"

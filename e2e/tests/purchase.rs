@@ -49,8 +49,13 @@ async fn a_purchase_on_a_stor_storefront_pays_the_merchants_own_address() {
         memory.tab("Payments").rows[1][1],
         format!("{payroof}/v1/projects/{PROJECT}")
     );
+    // Every sample product Stor wrote below the Catalog's header is live.
+    let products = memory.tab("Catalog").rows.len() - 1;
     let status = &memory.tab("Payments").rows[3][1];
-    assert!(status.starts_with("Live · 32 products"), "{status}");
+    assert!(
+        status.starts_with(&format!("Live · {products} products")),
+        "{status}"
+    );
 
     // 4. A customer buys the first product payable in Anvil ETH.
     let (customer, catalog) = Customer::visit(&merchant.storefront, "10.0.0.1").await;
