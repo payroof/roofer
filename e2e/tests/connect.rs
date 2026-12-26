@@ -4,7 +4,7 @@
 //!    The Payments tab waits for a URL and KEY.
 //! 2. The Wallet can't create that store again (the address and the sheet are taken);
 //!    it connects it instead: a key that can only create payment addresses, and the
-//!    project's URL, for the merchant to paste into the Payments tab.
+//!    payment server's URL, for the merchant to paste into the Payments tab.
 //! 3. Pasted in, the next sync connects the store to Payroof and lists its tokens.
 //!
 //! Needs `anvil` on PATH and the Payroof binary, as `purchase.rs`.
@@ -81,7 +81,7 @@ async fn a_store_made_on_stors_page_is_connected_with_a_key_from_the_wallet() {
     assert_eq!(refused["error"], "subdomain_taken");
     let url = connected["url"].as_str().unwrap();
     let key = connected["key"].as_str().unwrap();
-    assert_eq!(url, format!("{payroof}/v1/projects/{PROJECT}"));
+    assert_eq!(url, payroof);
     assert!(key.starts_with("prf_"), "a Payroof key");
     // The refused store took its key back; the connected one has exactly a store's.
     let named: Vec<&Value> = grants

@@ -36,9 +36,9 @@ impl Service {
     }
 }
 
-/// The databases this release creates (Payroof 0.7, Stor 0.5). Their schemas have no upgrade
+/// The databases this release creates (Payroof 0.10, Stor 0.6). Their schemas have no upgrade
 /// path: a state directory of another format must be reset.
-const DATA_FORMAT: &str = "payroof-0.7 stor-0.5";
+const DATA_FORMAT: &str = "payroof-0.10 stor-0.6";
 
 /// About a dollar of the local coin keeps a payment address for good.
 const NATIVE_RETAIN_MINIMUM: &str = "500000000000000";

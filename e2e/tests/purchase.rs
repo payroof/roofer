@@ -54,10 +54,7 @@ async fn a_purchase_on_a_stor_storefront_pays_the_merchants_own_address() {
             .replace("{store}", "shop"),
         merchant.storefront
     );
-    assert_eq!(
-        memory.tab("Payments").rows[1][1],
-        format!("{payroof}/v1/projects/{PROJECT}")
-    );
+    assert_eq!(memory.tab("Payments").rows[1][1], payroof);
     // Every sample product Stor wrote below the Catalog's header is live.
     let products = memory.tab("Catalog").rows.len() - 1;
     let status = &memory.tab("Payments").rows[3][1];

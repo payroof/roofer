@@ -715,11 +715,11 @@ async fn webhooks(w: &World, settled: &Paid) {
         |reference: &Value, id: &str, address: &str, asset: &str, amount: u128, project: &str| {
             json!({
                 "id": id, "event": "confirmed", "transfer": format!("tr_{id}"),
-                "project": project, "reference": reference["id"], "chain": w.a.chain,
+                "project_id": project, "reference": reference["id"], "chain": w.a.chain,
                 "asset": asset, "address": address,
                 "transaction": format!("0x{}", "ab".repeat(32)), "amount": amount.to_string(),
                 "index": 0,
-                "block": {"height": "1", "hash": format!("0x{}", "cd".repeat(32)),
+                "block": {"height": 1, "hash": format!("0x{}", "cd".repeat(32)),
                           "time": stortop::time::rfc(stortop::time::now())}
             })
             .to_string()
@@ -732,7 +732,7 @@ async fn webhooks(w: &World, settled: &Paid) {
         &address(&o),
         &t.usdc.asset,
         amount(&o),
-        &hook.project,
+        &hook.project_id,
     );
     let now = stortop::time::now();
     // Unsigned, wrongly signed, signed with another key, stale: all refused.
@@ -779,7 +779,7 @@ async fn webhooks(w: &World, settled: &Paid) {
         "0x1111111111111111111111111111111111111111",
         &t.usdc.asset,
         amount(&o),
-        &hook.project,
+        &hook.project_id,
     );
     assert_eq!(hook.post("evt_forged3", &elsewhere, None, None).await, 204);
     let view = c.order(&id(&o)).await;
@@ -798,7 +798,7 @@ async fn webhooks(w: &World, settled: &Paid) {
         &address(&stray),
         &t.usdt.asset,
         amount(&stray),
-        &hook.project,
+        &hook.project_id,
     );
     assert_eq!(hook.post("evt_forged4", &token, None, None).await, 204);
     review_stray(&other, &stray, &t.usdt.asset).await;
@@ -815,7 +815,7 @@ async fn webhooks(w: &World, settled: &Paid) {
         &address(&o),
         &t.usdc.asset,
         amount(&o) / 2,
-        &hook.project,
+        &hook.project_id,
     );
     assert_eq!(hook.post("evt_replay", &half, None, None).await, 204);
     assert_eq!(hook.post("evt_replay", &half, None, None).await, 204);
@@ -831,7 +831,7 @@ async fn webhooks(w: &World, settled: &Paid) {
         &address(&o),
         &t.usdc.asset,
         amount(&o),
-        &hook.project,
+        &hook.project_id,
     );
     assert_eq!(hook.post("evt_replay", &changed, None, None).await, 409);
     assert_eq!(paid(&c.order(&id(&o)).await), amount(&o) / 2);

@@ -1187,13 +1187,13 @@ pub fn product(sku: &str, price: &str, stock: u32) -> Vec<String> {
 pub struct Hook {
     pub url: String,
     pub secret: [u8; 32],
-    pub project: String,
+    pub project_id: String,
 }
 impl Hook {
     pub async fn of(app: &stortop::App, stor: &str, store: &stortop::stores::StoreId) -> Hook {
         use sqlx::Row;
         let r = sqlx::query(
-            "SELECT id,hook_id,project,webhook_ciphertext FROM connections
+            "SELECT id,hook_id,project_id,webhook_ciphertext FROM connections
              WHERE store_id=? AND status='active'",
         )
         .bind(&store.0)
@@ -1214,7 +1214,7 @@ impl Hook {
         Hook {
             url: format!("{stor}/v1/webhooks/{}", r.get::<String, _>("hook_id")),
             secret,
-            project: r.get("project"),
+            project_id: r.get("project_id"),
         }
     }
     /// Posts `body` with Payroof's headers; `timestamp` defaults to now.

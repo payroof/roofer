@@ -160,7 +160,7 @@ async fn put_reference(origin: &str, token: &str, order: &str) -> (u16, Value) {
         .no_proxy()
         .build()
         .unwrap()
-        .put(format!("{origin}/v1/projects/{PROJECT}/references/{order}"))
+        .put(format!("{origin}/v1/references/{order}"))
         .bearer_auth(token)
         .send()
         .await
