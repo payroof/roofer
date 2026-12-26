@@ -2241,7 +2241,7 @@ dependencies = [
 
 [[package]]
 name = "roofer"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2914,7 +2914,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "stortop"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "altcha",
  "anyhow",
@@ -3603,7 +3603,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "wallet"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "altcha",
  "anyhow",

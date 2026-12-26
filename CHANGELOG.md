@@ -5,6 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-26
+
+For Payroof 0.9, Stor 0.5 and Wallet 0.7.
+
+### Changed
+
+- `roofer up` and the end-to-end tests need `solc` 0.9.0 and compile their tokens for Cancun,
+  like Payroof's deposit factory.
+
 ## [0.3.0] - 2026-12-26
 
 For Payroof 0.7.0, Stor 0.5.0 and Wallet 0.5.0.

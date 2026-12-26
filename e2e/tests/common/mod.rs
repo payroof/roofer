@@ -446,7 +446,7 @@ impl Contracts {
         let out = Command::new("solc")
             .args([
                 "--evm-version",
-                "paris",
+                "cancun",
                 "--optimize",
                 "--combined-json",
                 "bin",

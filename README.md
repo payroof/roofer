@@ -31,7 +31,7 @@ isolated Payroof Wallet on your machine, acts as the faucet, and runs the end-to
 | Needed for | Requirement |
 | --- | --- |
 | Everything | Rust 1.100.1 (pinned in [`rust-toolchain.toml`](rust-toolchain.toml)) and `lsof` |
-| Chain and tokens | [Foundry](https://getfoundry.sh) (`anvil`, `cast`) and `solc` |
+| Chain and tokens | [Foundry](https://getfoundry.sh) (`anvil`, `cast`) and `solc` 0.9.0 |
 | The stack | Sibling checkouts `payroof/`, `stor/` and `wallet/` next to `roofer/` |
 | Wallet apps | macOS with Xcode and `xcodegen` (skip with `--no-wallet`) |
 | `roofer docker` | Docker |

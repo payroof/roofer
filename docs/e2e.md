@@ -9,7 +9,8 @@ description: What the end-to-end tests of Payroof, Stor and the Wallet cover, an
 (extra arguments go to cargo, e.g. `roofer e2e --test purchase -- --nocapture`). The
 [`e2e`](../e2e) crate depends on Stor and the Wallet core by path, so the projects stay
 independent; it is part of the repository but not of the published crate. It needs
-`anvil` and `cast` (Foundry) and `solc` on `PATH`. Every service binds a random loopback port: the
+`anvil` and `cast` (Foundry) and `solc` 0.9.0 on `PATH`. Test tokens target Cancun,
+like the Payroof factory. Every service binds a random loopback port: the
 tests do not conflict with a running `roofer up`.
 
 ## `purchase`

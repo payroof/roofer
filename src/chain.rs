@@ -233,7 +233,7 @@ impl Ctx {
         std::fs::write(&contract, LOCAL_TOKEN_SOL)?;
         let out = sys::try_capture(
             Command::new("solc")
-                .args(["--evm-version", "paris", "--bin"])
+                .args(["--evm-version", "cancun", "--bin"])
                 .arg(&contract),
         )
         .unwrap_or_default();

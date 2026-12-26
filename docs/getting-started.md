@@ -13,7 +13,7 @@ money.
 | For | You need |
 |---|---|
 | Everything | Rust, in the version of [`rust-toolchain.toml`](../rust-toolchain.toml), and `lsof` |
-| Chain and tokens | [Foundry](https://getfoundry.sh) (`anvil`, `cast`) and `solc` |
+| Chain and tokens | [Foundry](https://getfoundry.sh) (`anvil`, `cast`) and `solc` 0.9.0 |
 | The Wallet app | macOS with Xcode and `xcodegen`. Without them, use `--no-wallet` |
 | New stores | A Google service-account key; see [environment variables](environment.md) |
 | `roofer docker` | Docker |

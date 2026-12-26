@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.20;
+pragma solidity 0.9.0;
 
 // Test tokens for the system tests: worthless, local Anvil chains only. They differ the
 // way real tokens do, because the Wallet pays gas differently for each:
