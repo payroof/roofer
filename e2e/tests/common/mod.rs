@@ -1,4 +1,5 @@
-//! The local system the tests run against: Anvil chains with test tokens, the real
+//! The local system the tests run against: Anvil chains with test tokens and the deposit
+//! factory, the real
 //! `payroof` binary watching them, Stor in this process with an in-memory sheet, the
 //! merchant's Payroof Wallet and customers' browsers.
 #![allow(dead_code)]
@@ -339,6 +340,50 @@ impl Anvil {
         let r = self.send(from, None, 0, code).await;
         r["contractAddress"].as_str().unwrap().to_ascii_lowercase()
     }
+    /// Payroof's deposit factory, at the address it has on every chain: the salt and the
+    /// creation code sent to the deterministic deployment proxy, as `roofer up` does.
+    pub async fn deploy_factory(&self) {
+        let salt = Command::new("cast")
+            .args(["keccak", "payroof.factory.v1"])
+            .output()
+            .expect("cast on PATH (Foundry)");
+        assert!(salt.status.success(), "cast keccak");
+        let salt = String::from_utf8(salt.stdout).unwrap();
+        let code = include_str!("../../../../payroof/contracts/factory.creation.hex");
+        let data = format!(
+            "{}{}",
+            salt.trim().trim_start_matches("0x"),
+            code.trim().trim_start_matches("0x")
+        );
+        self.send(
+            &self.accounts[0],
+            Some("0x4e59b44847b379578588920ca78fbf26c0b4956c"),
+            0,
+            &data,
+        )
+        .await;
+        let code = self
+            .rpc(
+                "eth_getCode",
+                json!([wallet::create2::DEPLOYED_FACTORY, "latest"]),
+            )
+            .await;
+        assert!(
+            code.as_str().unwrap().len() > 2,
+            "no factory at its address"
+        );
+    }
+    pub async fn block_number(&self) -> u128 {
+        quantity(&self.rpc("eth_blockNumber", json!([])).await)
+    }
+    /// The timestamp of the block a mined transaction is in.
+    pub async fn block_time(&self, hash: &str) -> i64 {
+        let receipt = self.receipt(hash).await;
+        let block = self
+            .rpc("eth_getBlockByHash", json!([receipt["blockHash"], false]))
+            .await;
+        i64::try_from(quantity(&block["timestamp"])).unwrap()
+    }
 }
 
 pub fn quantity(v: &Value) -> u128 {
@@ -508,67 +553,172 @@ fn hex(bytes: &[u8]) -> String {
 // ------------------------------------------------------------------ Payroof
 
 /// What one Payroof chain watches.
+#[derive(Clone)]
 pub struct Watch<'a> {
     pub anvil: &'a Anvil,
     pub name: &'a str,
     pub tokens: Vec<&'a Token>,
+    /// The smallest confirmed transfer that keeps an address for good: of the coin and,
+    /// in each token's smallest unit, of the tokens.
+    pub retain_native: u128,
+    pub retain_token: u128,
 }
-
-/// The real `payroof` binary, watching each chain's coin and the given tokens.
-pub async fn payroof(chains: &[Watch<'_>], dir: &std::path::Path) -> (String, Process) {
-    let binary = std::env::var("PAYROOF_BIN").unwrap_or_else(|_| {
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../payroof/target/release/payroof"
-        )
-        .into()
-    });
-    assert!(
-        std::path::Path::new(&binary).is_file(),
-        "{binary} missing: build Payroof (cargo build --release in payroof) or set PAYROOF_BIN"
-    );
-    let port = free_port();
-    let origin = format!("http://127.0.0.1:{port}");
-    let mut config = format!(
-        "bind = \"127.0.0.1:{port}\"\norigin = \"{origin}\"\ndatabase = \"sqlite://{}\"\ndevelopment = true\n",
-        dir.join("payroof.sqlite").display()
-    );
-    for watch in chains {
-        config += &format!(
-            "[[chains]]\nid = \"{}\"\nname = \"{}\"\nrpc = \"{}\"\nconfirmations = 2\nstart_height = 0\n",
-            watch.anvil.chain, watch.name, watch.anvil.url
-        );
-        config += &format!(
-            "[[chains.assets]]\nid = \"{}\"\nkind = \"native\"\nsymbol = \"ETH\"\ndecimals = 18\n",
-            watch.anvil.native()
-        );
-        for token in &watch.tokens {
-            config += &format!(
-                "[[chains.assets]]\nid = \"{}\"\nkind = \"erc20\"\nsymbol = \"{}\"\ndecimals = {}\n",
-                token.asset, token.symbol, token.decimals
-            );
+impl<'a> Watch<'a> {
+    pub fn new(anvil: &'a Anvil, name: &'a str, tokens: Vec<&'a Token>) -> Self {
+        Self {
+            anvil,
+            name,
+            tokens,
+            retain_native: 1_000_000_000,
+            retain_token: 1,
         }
     }
-    let path = dir.join("payroof.toml");
-    std::fs::write(&path, config).unwrap();
-    let key = |byte: &str| byte.repeat(32);
-    let process = Command::new(&binary)
-        .arg(&path)
-        .env("PAYROOF_MASTER_KEY", key("01"))
-        .env("PAYROOF_CURSOR_KEY", key("02"))
-        .env("PAYROOF_ALTCHA_KEY", key("03"))
-        .env("RUST_LOG", "info")
-        .stdout(std::fs::File::create(dir.join("payroof.log")).unwrap())
-        .spawn()
-        .expect("start payroof");
-    let process = Process(process);
-    let http = reqwest::Client::builder().no_proxy().build().unwrap();
-    eventually("Payroof readiness", 60, || async {
-        let r = http.get(format!("{origin}/readyz")).send().await.ok()?;
-        r.status().is_success().then_some(())
-    })
-    .await;
-    (origin, process)
+    /// The network and assets as the Wallet is told of them.
+    pub fn network(&self) -> Network {
+        let mut assets = vec![self.anvil.native()];
+        assets.extend(self.tokens.iter().map(|t| t.asset.clone()));
+        Network {
+            chain: self.anvil.chain.clone(),
+            endpoint: self.anvil.url.clone(),
+            assets,
+        }
+    }
+}
+
+/// The real `payroof` binary: the same database and address across restarts.
+pub struct Payroof {
+    pub origin: String,
+    pub database: std::path::PathBuf,
+    config: std::path::PathBuf,
+    binary: String,
+    port: u16,
+    fee_bps: u16,
+    process: Option<Process>,
+}
+
+/// Who is paid the fee of deposit contracts.
+pub const FEE_RECIPIENT: &str = "0x00000000000000000000000000000000000000fe";
+
+impl Payroof {
+    /// Starts it, watching each chain's coin and the given tokens and offering deposit
+    /// contracts (at `fee_bps`) on every chain: the factory must be deployed.
+    pub async fn start(chains: &[Watch<'_>], dir: &std::path::Path, fee_bps: u16) -> Payroof {
+        let binary = std::env::var("PAYROOF_BIN").unwrap_or_else(|_| {
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../payroof/target/release/payroof"
+            )
+            .into()
+        });
+        assert!(
+            std::path::Path::new(&binary).is_file(),
+            "{binary} missing: build Payroof (cargo build --release in payroof) or set PAYROOF_BIN"
+        );
+        let port = free_port();
+        let mut payroof = Payroof {
+            origin: format!("http://127.0.0.1:{port}"),
+            database: dir.join("payroof.sqlite"),
+            config: dir.join("payroof.toml"),
+            binary,
+            port,
+            fee_bps,
+            process: None,
+        };
+        payroof.configure(chains);
+        payroof.resume().await;
+        payroof
+    }
+
+    /// Writes the configuration the next start reads.
+    fn configure(&self, chains: &[Watch<'_>]) {
+        let (port, origin) = (self.port, &self.origin);
+        let mut config = format!(
+            "bind = \"127.0.0.1:{port}\"\norigin = \"{origin}\"\ndatabase = \"sqlite://{}\"\ndevelopment = true\n",
+            self.database.display()
+        );
+        for watch in chains {
+            config += &format!(
+                "[[chains]]\nid = \"{}\"\nname = \"{}\"\nrpc = \"{}\"\nconfirmations = 2\nstart_height = 0\ncreate2_factory = \"{}\"\n",
+                watch.anvil.chain,
+                watch.name,
+                watch.anvil.url,
+                wallet::create2::DEPLOYED_FACTORY
+            );
+            config += &format!(
+                "[[chains.assets]]\nid = \"{}\"\nkind = \"native\"\nsymbol = \"ETH\"\ndecimals = 18\nretain_minimum = \"{}\"\n",
+                watch.anvil.native(),
+                watch.retain_native
+            );
+            for token in &watch.tokens {
+                config += &format!(
+                    "[[chains.assets]]\nid = \"{}\"\nkind = \"erc20\"\nsymbol = \"{}\"\ndecimals = {}\nretain_minimum = \"{}\"\n",
+                    token.asset, token.symbol, token.decimals, watch.retain_token
+                );
+            }
+        }
+        if self.fee_bps > 0 {
+            config += &format!(
+                "[create2]\nfee_recipient = \"{FEE_RECIPIENT}\"\ndefault_fee_bps = {}\n",
+                self.fee_bps
+            );
+        }
+        // Every request of a test comes from one client: far above what it makes.
+        config += "[limits]\n";
+        for limit in [
+            "project_per_minute",
+            "pairing_per_minute",
+            "recovery_per_minute",
+            "challenge_per_minute",
+            "public_per_day",
+            "mutations_per_minute",
+            "reads_per_minute",
+            "allocations_per_minute",
+            "address_reads_per_minute",
+        ] {
+            config += &format!("{limit} = 10000\n");
+        }
+        std::fs::write(&self.config, config).unwrap();
+    }
+
+    /// Kills the server, as a crash would.
+    pub fn stop(&mut self) {
+        self.process = None;
+    }
+
+    /// Starts a stopped server on its database, address and configuration.
+    pub async fn resume(&mut self) {
+        assert!(self.process.is_none(), "Payroof is running");
+        let log = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(self.config.with_extension("log"))
+            .unwrap();
+        let key = |byte: &str| byte.repeat(32);
+        let process = Command::new(&self.binary)
+            .arg(&self.config)
+            .env("PAYROOF_MASTER_KEY", key("01"))
+            .env("PAYROOF_CURSOR_KEY", key("02"))
+            .env("PAYROOF_ALTCHA_KEY", key("03"))
+            .env("RUST_LOG", "info")
+            .stdout(log)
+            .spawn()
+            .expect("start payroof");
+        self.process = Some(Process(process));
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("{}/readyz", self.origin);
+        eventually("Payroof readiness", 60, || async {
+            let r = http.get(&url).send().await.ok()?;
+            r.status().is_success().then_some(())
+        })
+        .await;
+    }
+
+    /// Restarts with other chains, as an operator who adds one does.
+    pub async fn reconfigure(&mut self, chains: &[Watch<'_>]) {
+        self.stop();
+        self.configure(chains);
+        self.resume().await;
+    }
 }
 
 // ------------------------------------------------------------------ Stor
@@ -581,6 +731,7 @@ pub async fn stor(payroof: &str) -> (String, stortop::App, Arc<Memory>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let origin = format!("http://127.0.0.1:{port}");
+    // No inclusion grace: a test ends a payment window by moving it into the past.
     let config: stortop::config::Config = toml::from_str(&format!(
         r#"bind = "127.0.0.1:{port}"
 origin = "{origin}"
@@ -588,6 +739,7 @@ store_suffix = "stor.localhost:{port}"
 database = "sqlite::memory:"
 payroof_origins = ["{payroof}"]
 development = true
+inclusion_grace_minutes = 0
 trusted_proxies = ["127.0.0.1/32"]
 "#
     ))
@@ -618,6 +770,18 @@ trusted_proxies = ["127.0.0.1/32"]
         .unwrap()
     });
     (origin, app, memory)
+}
+
+/// Ends an order's payment window at `at` (instead of waiting an hour); Stor's worker then
+/// looks at the order again just after it.
+pub async fn end_window(app: &stortop::App, order: &str, at: i64) {
+    sqlx::query("UPDATE orders SET expires_at=?,due_at=? WHERE id=?")
+        .bind(at)
+        .bind(at + 1)
+        .bind(order)
+        .execute(&app.db)
+        .await
+        .unwrap();
 }
 
 /// A response that may be an error, for requests a test expects to be refused.
@@ -787,47 +951,180 @@ pub fn storefront_client(storefront: &str) -> reqwest::Client {
 
 // ------------------------------------------------------------------ the merchant
 
+/// A network the Wallet reads, with the assets it watches there.
+#[derive(Clone, serde::Serialize)]
+pub struct Network {
+    pub chain: String,
+    pub endpoint: String,
+    pub assets: Vec<String>,
+}
+
+/// Keeps `projects.json` as a host would.
+#[derive(Default)]
+pub struct Accounts {
+    stored: Mutex<Vec<String>>,
+}
+impl wallet::ffi::AccountStore for Accounts {
+    fn record(&self, public_json: String) -> bool {
+        self.stored.lock().unwrap().push(public_json);
+        true
+    }
+}
+
+/// A Wallet restored from the merchant's words, with account 0 and nothing else.
+/// Blocking: use it inside [`blocking`].
+pub fn restored_wallet() -> Arc<Wallet> {
+    // SAFETY: set before the Wallet core reads the environment, by every test alike.
+    unsafe { std::env::set_var("PAYROOF_WALLET_LOCAL_DEVELOPMENT", "1") };
+    assert!(wallet::ffi::local_development_enabled());
+    let wallet = Wallet::create(MERCHANT_MNEMONIC.into(), PIN.into()).expect("wallet");
+    wallet.unlock(PIN.into()).expect("unlock");
+    assert_eq!(wallet.add_project("Main".into(), Some(0)).unwrap(), 0);
+    wallet
+}
+
+pub fn parse(text: &str) -> Value {
+    serde_json::from_str(text).expect("json")
+}
+
+/// Connects account 0 to the project `shop` on `origin`. Blocking.
+pub fn connect_project(wallet: &Wallet, origin: &str, mode: &str, chains: &[Network]) -> Value {
+    let request = json!({"origin": origin, "name": PROJECT, "slot": 0, "mode": mode,
+                         "chains": chains});
+    let answer = parse(
+        &wallet
+            .connect_project(request.to_string(), Arc::new(Accounts::default()))
+            .expect("connect"),
+    );
+    assert_eq!(answer["outcome"], "connected", "{answer}");
+    answer
+}
+
+/// A wallet with its connected project, as a host drives it. Every method blocks: use them
+/// inside [`blocking`].
+#[derive(Clone)]
+pub struct Books {
+    pub wallet: Arc<Wallet>,
+    pub origin: String,
+    pub id: String,
+    pub chains: Vec<Network>,
+}
+impl Books {
+    /// Reads the paid addresses to their end; returns the project's summary.
+    pub fn sync(&self) -> Value {
+        loop {
+            let page = parse(
+                &self
+                    .wallet
+                    .project_sync(self.origin.clone(), self.id.clone())
+                    .expect("sync"),
+            );
+            if page["more"] != true {
+                assert_eq!(page["project"]["blocked"], Value::Null, "{page}");
+                return page["project"].clone();
+            }
+        }
+    }
+
+    /// Reads balances from the chains: of the `known` addresses, or of `all` ever issued.
+    pub fn check(&self, kind: &str) -> Value {
+        let chains: Vec<Value> = self
+            .chains
+            .iter()
+            .map(|n| json!({"chain": n.chain, "assets": n.assets}))
+            .collect();
+        let request = json!({"kind": kind, "chains": chains});
+        self.wallet
+            .check_start(self.origin.clone(), self.id.clone(), request.to_string())
+            .expect("check_start");
+        let endpoints: Value = self
+            .chains
+            .iter()
+            .map(|n| (n.chain.clone(), json!(n.endpoint)))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+        for _ in 0..200 {
+            let progress = parse(
+                &self
+                    .wallet
+                    .check_step(
+                        self.origin.clone(),
+                        self.id.clone(),
+                        kind.into(),
+                        endpoints.to_string(),
+                    )
+                    .expect("check_step"),
+            );
+            assert_eq!(progress["errors"], json!([]), "{progress}");
+            if progress["finished"] == true {
+                return progress;
+            }
+        }
+        panic!("the check did not finish");
+    }
+
+    /// The non-zero cached totals, by asset ID; every one complete.
+    pub fn totals(&self) -> std::collections::BTreeMap<String, u128> {
+        let totals = parse(
+            &self
+                .wallet
+                .project_balances(self.origin.clone(), self.id.clone())
+                .expect("balances"),
+        );
+        totals
+            .as_array()
+            .unwrap()
+            .iter()
+            .inspect(|t| assert_eq!(t["missing"], false, "{totals}"))
+            .filter(|t| t["total"] != "0")
+            .map(|t| {
+                (
+                    t["asset"].as_str().unwrap().to_string(),
+                    t["total"].as_str().unwrap().parse().unwrap(),
+                )
+            })
+            .collect()
+    }
+}
+
 /// The merchant's Wallet: account 0 connected to the Payroof project, and its store.
 pub struct Merchant {
-    pub wallet: Arc<Wallet>,
-    /// The account's first Receive address, the one the app shows the merchant.
+    pub books: Books,
+    /// The account's first address: its Receive address, and for deposit contracts the
+    /// merchant that collects them.
     pub receive: String,
-    pub payroof: String,
     pub storefront: String,
     pub store: stortop::stores::StoreId,
 }
 impl Merchant {
-    /// Wallet → Payroof project → Stor store (`shop`), then the first sync with these
-    /// USD rates on the Tokens tab and `catalog` (else the sample products Stor wrote).
+    /// Wallet → Payroof project (`mode`: `bip32` or `create2`) → Stor store (`shop`), then
+    /// the first sync with these USD rates on the Tokens tab and `catalog` (else the sample
+    /// products Stor wrote).
+    #[allow(clippy::too_many_arguments)]
     pub async fn open(
         payroof: &str,
         stor: &str,
         app: &stortop::App,
         memory: &Memory,
+        chains: Vec<Network>,
+        mode: &'static str,
         rates: &[(&str, &str)],
         catalog: Option<Vec<Vec<String>>>,
     ) -> Merchant {
-        // SAFETY: set before the Wallet core reads the environment, by every test alike.
-        unsafe { std::env::set_var("PAYROOF_WALLET_LOCAL_DEVELOPMENT", "1") };
-        assert!(wallet::ffi::local_development_enabled());
-        let (p, s) = (payroof.to_string(), stor.to_string());
-        let (wallet, created, receive) = blocking(move || {
-            let wallet = Wallet::create(MERCHANT_MNEMONIC.into(), PIN.into()).expect("wallet");
-            wallet.unlock(PIN.into()).expect("unlock");
-            assert_eq!(wallet.add_project("Main".into(), Some(0)).unwrap(), 0);
+        let (p, s, n) = (payroof.to_string(), stor.to_string(), chains.clone());
+        let (wallet, id, created, receive) = blocking(move || {
+            let wallet = restored_wallet();
             // As the app does for a new account: its first Receive address.
-            let receive: Value = serde_json::from_str(&wallet.address(0, None).unwrap()).unwrap();
-            let connection: Value =
-                serde_json::from_str(&wallet.connect(p.clone(), PROJECT.into(), 0).unwrap())
-                    .unwrap();
-            assert_eq!(connection["project"], PROJECT);
-            let created: Value = serde_json::from_str(
+            let receive = parse(&wallet.address(0, Some(0)).unwrap());
+            let connected = connect_project(&wallet, &p, mode, &n);
+            assert_eq!(connected["recovered"], false, "{connected}");
+            let id = connected["project"]["id"].as_str().unwrap().to_string();
+            let created = parse(
                 &wallet
-                    .create_store(p, PROJECT.into(), s, "shop".into(), format!("mem:{SHEET}"))
+                    .create_store(p, id.clone(), s, "shop".into(), format!("mem:{SHEET}"))
                     .expect("create store"),
-            )
-            .unwrap();
-            (wallet, created, receive)
+            );
+            (wallet, id, created, receive)
         })
         .await;
         let storefront = created["url"].as_str().unwrap().to_string();
@@ -850,55 +1147,40 @@ impl Merchant {
             memory.replace_rows("Content", Vec::new());
         }
         let merchant = Merchant {
-            wallet,
+            books: Books {
+                wallet,
+                origin: payroof.into(),
+                id,
+                chains,
+            },
             receive: receive["address"].as_str().unwrap().to_ascii_lowercase(),
-            payroof: payroof.into(),
             storefront,
             store: stortop::stores::StoreId(store),
         };
-        merchant.sync(app).await;
+        merchant.sync_store(app).await;
         merchant
     }
-    pub async fn sync(&self, app: &stortop::App) {
+    pub async fn sync_store(&self, app: &stortop::App) {
         stortop::source::sync(app, &self.store).await.expect("sync");
     }
-    /// Reads the project's whole payment feed. The Wallet keeps only how far it read, so
-    /// each payment address is derived from that: returns path → address of every index
-    /// below it, each checked against the account's own derivation.
-    pub async fn discover(&self) -> HashMap<String, String> {
-        let (wallet, payroof) = (self.wallet.clone(), self.payroof.clone());
-        blocking(move || {
-            let mut added = 0;
-            let next_index = loop {
-                let page: Value = serde_json::from_str(
-                    &wallet
-                        .sync(payroof.clone(), PROJECT.into(), 0, "all".into())
-                        .expect("sync paths"),
-                )
-                .unwrap();
-                added += page["added"].as_u64().unwrap();
-                if page["more"] != true {
-                    break page["next_index"].as_u64().unwrap();
-                }
-            };
-            assert!(next_index >= added, "{added} new of {next_index}");
-            // The Wallet stores no payment address, not even in its public state.
-            let stored = wallet.public_json().unwrap();
-            assert!(!stored.contains("m/44'/60'/0'/1/"), "stored: {stored}");
-            let mut found = HashMap::new();
-            for index in 0..next_index {
-                let path = format!("m/44'/60'/0'/1/{index}");
-                let derived: Value =
-                    serde_json::from_str(&wallet.exact_path(path.clone()).unwrap()).unwrap();
-                found.insert(
-                    path,
-                    derived["address"].as_str().unwrap().to_ascii_lowercase(),
-                );
-            }
-            found
-        })
-        .await
-    }
+}
+
+/// A catalog row: SKU, price, stock; delivery is `code-<sku>`.
+pub fn product(sku: &str, price: &str, stock: u32) -> Vec<String> {
+    vec![
+        sku.to_string(),
+        format!("The {sku}"),
+        format!("A test {sku}"),
+        price.to_string(),
+        stock.to_string(),
+        // Access, From, Until, Ask and Images stay empty; Delivery is the last column.
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        format!("code-{sku}"),
+    ]
 }
 
 /// A Stor webhook as Payroof would sign it, for the tests that forge or replay one.

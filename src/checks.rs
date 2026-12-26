@@ -9,8 +9,8 @@ use std::time::Duration;
 /// Builds the Payroof release binary, then runs the end-to-end tests with `cargo test`.
 pub fn e2e(root: &Path, cargo_args: &[String]) -> Result<()> {
     sys::need(&["cargo"])?;
-    if !sys::on_path("anvil") {
-        bail!("anvil (Foundry) not found on PATH");
+    if !sys::on_path("anvil") || !sys::on_path("cast") {
+        bail!("anvil and cast (Foundry) not found on PATH");
     }
     if !sys::on_path("solc") {
         bail!("solc not found on PATH (test tokens are compiled with it)");
@@ -200,6 +200,7 @@ id = "eip155:31337/slip44:60"
 kind = "native"
 symbol = "ETH"
 decimals = 18
+retain_minimum = "500000000000000"
 "#
         ),
     )?;

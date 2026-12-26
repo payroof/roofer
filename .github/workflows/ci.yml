@@ -37,13 +37,17 @@ jobs:
       - run: cargo test --locked --all-targets
       - run: cargo build --locked --release
   e2e:
-    name: end-to-end tests compile against the sibling projects
+    name: end-to-end tests with the sibling projects
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: roofer
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: payroof/payroof
+          path: payroof
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: payroof/stor
@@ -52,8 +56,18 @@ jobs:
         with:
           repository: payroof/wallet
           path: wallet
+      - uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
+        with:
+          version: v1.5.1
+      - name: Install solc (compiles the test tokens)
+        run: |
+          curl -sSfL -o solc 'https://binaries.soliditylang.org/linux-amd64/solc-linux-amd64-v0.8.34+commit.80d5c536'
+          echo 'd40adc6f9fdbb22a97d32a02fa05688bf2ee7886affc48c9851b0afd4a726b39  solc' | sha256sum -c
+          sudo install -m 755 solc /usr/local/bin/solc
+          rm solc
       - working-directory: roofer
         run: |
-          rustup toolchain install
-          cargo fmt --check --manifest-path e2e/Cargo.toml
-          cargo clippy --locked --manifest-path e2e/Cargo.toml --all-targets -- -D warnings
+          rustup toolchain install  # the version and components in rust-toolchain.toml
+          cargo fmt --check -p roofer-e2e
+          cargo clippy --locked -p roofer-e2e --all-targets -- -D warnings
+          cargo run --locked -- e2e

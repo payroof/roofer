@@ -7,7 +7,7 @@
 //! 4. A customer checks out on the storefront and pays the order's address on Anvil.
 //! 5. Payroof sees and confirms the transfer and signs a webhook; Stor delivers the order
 //!    and appends it to History.
-//! 6. The Wallet finds the payment address in the project's paths and derives the same
+//! 6. The Wallet finds the paid address in the project's address list and derives the same
 //!    address itself: the money is the merchant's.
 //!
 //! Needs `anvil` on PATH and the Payroof binary (`PAYROOF_BIN`, default
@@ -21,18 +21,27 @@ use common::*;
 async fn a_purchase_on_a_stor_storefront_pays_the_merchants_own_address() {
     let dir = temp_dir("purchase");
     let anvil = Anvil::start(31337).await;
-    let watch = Watch {
-        anvil: &anvil,
-        name: "Anvil",
-        tokens: vec![],
-    };
-    let (payroof, _payroof) = payroof(&[watch], &dir).await;
+    anvil.deploy_factory().await;
+    let watch = Watch::new(&anvil, "Anvil", vec![]);
+    let network = watch.network();
+    let server = Payroof::start(&[watch], &dir, 0).await;
+    let payroof = server.origin.clone();
     let (stor, app, memory) = stor(&payroof).await;
 
     // 1–3. The merchant's Wallet: a project on Payroof, its store on Stor with Stor's
     // sample catalog, and a USD rate for Anvil ETH.
     let eth = anvil.native();
-    let merchant = Merchant::open(&payroof, &stor, &app, &memory, &[(&eth, "3000")], None).await;
+    let merchant = Merchant::open(
+        &payroof,
+        &stor,
+        &app,
+        &memory,
+        vec![network],
+        "bip32",
+        &[(&eth, "3000")],
+        None,
+    )
+    .await;
     let origin = stor.clone();
     let info: serde_json::Value =
         blocking(move || serde_json::from_str(&wallet::ffi::stor_info(origin).unwrap()).unwrap())
@@ -102,13 +111,28 @@ async fn a_purchase_on_a_stor_storefront_pays_the_merchants_own_address() {
         history.rows
     );
 
-    // 6. The merchant's Wallet finds the address and derives it on its own; it is not
-    // one of the account's own Receive addresses.
-    let found = merchant.discover().await;
-    assert!(
-        found.values().any(|a| a.eq_ignore_ascii_case(&address)),
-        "{found:?}"
+    // 6. The merchant's Wallet reads where it was paid and derives the address on its own;
+    // it is not the account's Receive address.
+    let books = merchant.books.clone();
+    let (summary, totals, derived) = blocking(move || {
+        let summary = books.sync();
+        books.check("known");
+        let derived = parse(&books.wallet.exact_path("m/44'/60'/0'/1/0".into()).unwrap());
+        (summary, books.totals(), derived)
+    })
+    .await;
+    assert_eq!(
+        (&summary["next_address_index"], &summary["known"]),
+        (&1.into(), &1.into())
     );
-    assert!(!found.values().any(|a| *a == merchant.receive));
+    assert!(
+        derived["address"]
+            .as_str()
+            .unwrap()
+            .eq_ignore_ascii_case(&address),
+        "{derived}"
+    );
+    assert_eq!(totals, [(eth.clone(), amount)].into());
+    assert_ne!(address.to_ascii_lowercase(), merchant.receive);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,10 +1,15 @@
+---
+title: End-to-end tests
+description: What the end-to-end tests of Payroof, Stor and the Wallet cover, and how to run them.
+---
+
 # End-to-end tests
 
 `roofer e2e` builds `payroof` in release mode, then runs `cargo test -p roofer-e2e`
 (extra arguments go to cargo, e.g. `roofer e2e --test purchase -- --nocapture`). The
 [`e2e`](../e2e) crate depends on Stor and the Wallet core by path, so the projects stay
 independent; it is part of the repository but not of the published crate. It needs
-`anvil` (Foundry) and `solc` on `PATH`. Every service binds a random loopback port: the
+`anvil` and `cast` (Foundry) and `solc` on `PATH`. Every service binds a random loopback port: the
 tests do not conflict with a running `roofer up`.
 
 ## `purchase`
@@ -18,8 +23,30 @@ tests do not conflict with a running `roofer up`.
 4. A customer checks out on the storefront host and pays the order address on Anvil.
 5. Payroof confirms the transfer and signs a webhook; Stor delivers the order and
    appends it to History.
-6. The Wallet reads the project's path feed, keeps only how far it read (never the
-   addresses) and derives the same payment address from its own keys.
+6. The Wallet reads the project's address list and derives the same payment address from
+   its own keys.
+
+## `payments`
+
+`e2e/tests/payments.rs` follows the money of a store on two Anvil chains, once for a `bip32`
+project and once for a `create2` project (deposit contracts at a 1% fee; the tests deploy the
+factory as `roofer up` does):
+
+1. Coin and ERC-20 checkouts: `seen`, a Payroof restart while the payment confirms,
+   `confirmed`, delivered.
+2. A part payment below `retain_minimum`; a payment late by its block's time
+   (`manual_review`); a timely payment whose webhook arrives after the window (delivered); an
+   unpaid address whose watch time is moved into the past in the test database, deleted by
+   Payroof, after which the order gets a new index.
+3. Chain B is added to Payroof: an open order gains a destination; payments in another token
+   and on the other network are stray, and the right one still delivers.
+4. The Wallet reads the paid addresses (`/addresses`) and their balances, checks every
+   address ever issued (which also finds the small payment and the one to the deleted
+   address), and does the same after being restored from its words alone.
+5. With Payroof stopped: `bip32` sends everything through Send (the account's own address pays
+   the gas of the addresses that hold only tokens; dust stays); `create2` collects through the
+   factory (the fee recipient and the merchant are checked on the chain, and again after
+   another payment). Both also work from a wallet restored from words and an export.
 
 ## `marketplace`
 
@@ -36,50 +63,29 @@ values):
    network (the stray transfer is recorded and flagged to refund, the order stays awaiting
    payment, and the correct payment that follows delivers it), a bag split into two
    payments, a four-product order, three transfers in one block.
-4. Deadlines: no payment, a late payment with stock left (delivered) and without
-   (`late_payment`, never sold twice), a partial payment (`manual_review`), a payment
-   still unconfirmed when the window ends.
+4. Deadlines: no payment, a late payment with and without stock left (`manual_review`,
+   never delivered), a part payment (`manual_review`, also once the rest arrives late), a
+   payment made in time and still unconfirmed when the window ends (stays `seen`, then
+   delivered).
 5. Forged, stale, replayed and mismatched webhooks.
 6. Stock counters, allocations, payments and History agree.
-7. The Wallet reads the payment feed and derives the payment addresses (never its own
-   Receive addresses; it stores none of them), reads the balances customers paid, sends all
-   USDT from addresses without gas through its Send session on Payroof's holdings index
-   (the merchant's own address pays the gas: the index lists only addresses holding USDT),
-   and sends 9 tokens from addresses holding 1.3, 3.5, 5.8, 2.1 and 6.4 (only the last
-   with ETH) for each kind of token: a top-up, an EIP-3009 authorization or a permit pays
-   the gas.
+7. The Wallet reads the paid addresses and derives them (never its own Receive addresses),
+   reads the balances customers paid, sends all USDT from addresses without gas through its
+   Send session (the merchant's own address pays the gas), and sends 9 tokens from addresses
+   holding 1.3, 3.5, 5.8, 2.1 and 6.4 (only the last with ETH) for each kind of token: a
+   top-up, an EIP-3009 authorization or a permit pays the gas.
 
 History has a row for each confirmed stray payment as well as for each status an order
 reached.
 
 Correctness checks are collected and reported together, so one run lists every defect.
-Payment windows are ended early by moving `expires_at` instead of waiting 30 minutes.
-
-## `holdings`
-
-`e2e/tests/holdings.rs` is the full stack for Payroof's holdings index and the Wallet's one
-Send, with the real `payroof` binary, Anvil and the Wallet core:
-
-1. A project hands out 30 payment references. Every address is paid in an ERC-20 and ten of
-   them also in coin, by five payers; the token-only addresses hold no gas.
-2. After the confirmations, `GET /holdings` and the Wallet's `holdings` agree on the totals
-   and the number of addresses, and the address pages (7 and 4 rows at a time) list them
-   largest first with the reference, the exact balance, the payers, and a derivation index
-   that gives the address the Wallet derives itself.
-3. One payer is on the Wallet's deny list. The address it paid, the largest, is held back
-   from every Send by default (`local_deny`).
-4. Send of part of the token (three sources, a gas top-up for each), then Max, to an outside
-   address. The recipient's balance and every address's balance are checked on the chain, and
-   after the confirmations Payroof's holdings drop to the remainder (outgoing transfers):
-   only the flagged address is left.
-5. The same for the coin: part, then Max, each source paying its own fee. Payroof's index
-   (outgoing value plus fee, top-ups received) equals the chain on every address.
+Payment windows are ended early by moving `expires_at` instead of waiting an hour.
 
 ## Other tests
 
-`e2e/tests/connect.rs` and `e2e/tests/send_max.rs` cover connecting the Wallet core to
-Payroof and the maximum amount of the network's coin through a Send session (the plan for
-Max is what Review accepts, one wei more is refused).
+`e2e/tests/connect.rs` and `e2e/tests/send_max.rs` cover connecting a store made on Stor's
+page with a key from the Wallet, and the maximum amount of the network's coin through a Send
+session (the plan for Max is what Review accepts, one wei more is refused).
 
 ## Development checks
 

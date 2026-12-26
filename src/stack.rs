@@ -2,7 +2,7 @@
 
 use crate::chain::{self, asset_id};
 use crate::ctx::{CHAIN, CHAIN_ID, Ctx, NATIVE_ASSET, PAYROOF, RPC, STOR_LOCAL};
-use crate::{http, sys, ui};
+use crate::{http, sys, ui, units};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -35,6 +35,17 @@ impl Service {
         }
     }
 }
+
+/// The databases this release creates (Payroof 0.7, Stor 0.5). Their schemas have no upgrade
+/// path: a state directory of another format must be reset.
+const DATA_FORMAT: &str = "payroof-0.7 stor-0.5";
+
+/// About a dollar of the local coin keeps a payment address for good.
+const NATIVE_RETAIN_MINIMUM: &str = "500000000000000";
+
+/// Who is paid the local deposit fee (`PAYROOF_FEE_BPS`): Anvil's last standard account, which
+/// nothing else uses.
+const FEE_RECIPIENT: &str = "0xa0Ee7A142d267C1f36714E4a8F75612F20a79720";
 
 #[derive(Default)]
 pub struct UpOptions {
@@ -92,6 +103,27 @@ impl Ctx {
     }
 
     // ------------------------------------------------------------ secrets and configs
+
+    /// Refuses the databases of another release, and marks a new state directory.
+    fn check_format(&self) -> Result<()> {
+        let marker = self.state.join("format");
+        let found = std::fs::read_to_string(&marker).unwrap_or_default();
+        if found.trim() == DATA_FORMAT {
+            return Ok(());
+        }
+        let old = ["initialized", "chain.json", "payroof.sqlite", "stor.sqlite"]
+            .iter()
+            .any(|name| self.state.join(name).exists());
+        if old {
+            bail!(
+                ".local/manual holds the chain and databases of an earlier release, which Payroof 0.7 \
+                 and Stor 0.5 cannot open. Run roofer reset --yes (Wallet data and keys are kept), then \
+                 roofer up"
+            );
+        }
+        std::fs::write(&marker, format!("{DATA_FORMAT}\n"))?;
+        Ok(())
+    }
 
     fn write_secrets(&self) -> Result<()> {
         let secrets = self.state.join("secrets.env");
@@ -193,32 +225,47 @@ name = "Anvil"
 rpc = "{RPC}"
 confirmations = 2
 start_height = 0
+create2_factory = "{factory}"
 [[chains.assets]]
 id = "{NATIVE_ASSET}"
 kind = "native"
 symbol = "ETH"
 decimals = 18
+retain_minimum = "{native_minimum}"
 "#,
+            factory = self.factory_address()?,
+            native_minimum = NATIVE_RETAIN_MINIMUM,
             bind = self.bind_host,
             public = self.payroof_public,
             aliases = alias(&self.payroof_public, PAYROOF),
         );
         for t in self.token_list() {
             payroof.push_str(&format!(
-                "[[chains.assets]]\nid = \"{}\"\nkind = \"erc20\"\nsymbol = \"{}\"\ndecimals = {}\n",
+                "[[chains.assets]]\nid = \"{}\"\nkind = \"erc20\"\nsymbol = \"{}\"\ndecimals = {}\nretain_minimum = \"{}\"\n",
                 asset_id(&t.address),
                 t.symbol,
-                t.decimals
+                t.decimals,
+                units::parse_units("1", t.decimals)?
             ));
         }
         // Payroof's real networks and assets, exactly as in its example configuration.
         let example = std::fs::read_to_string(&self.real_networks)
             .with_context(|| format!("read {}", self.real_networks.display()))?;
         if let Some(start) = example.lines().position(|l| l.starts_with("[[chains]]")) {
-            for line in example.lines().skip(start) {
+            // Deposit contracts are not audited: only the local chain has a factory.
+            for line in example
+                .lines()
+                .skip(start)
+                .filter(|l| !l.trim_start().starts_with("create2_factory"))
+            {
                 payroof.push_str(line);
                 payroof.push('\n');
             }
+        }
+        if let Some(bps) = fee_bps(std::env::var("PAYROOF_FEE_BPS").ok().as_deref())? {
+            payroof.push_str(&format!(
+                "[create2]\nfee_recipient = \"{FEE_RECIPIENT}\"\ndefault_fee_bps = {bps}\n"
+            ));
         }
         std::fs::write(self.state.join("payroof.toml"), payroof)?;
 
@@ -556,6 +603,7 @@ request_timeout_seconds = 120
         }
         sys::chmod(&self.state, 0o700)?;
         sys::chmod(&self.wallet_dir, 0o700)?;
+        self.check_format()?;
         self.check_lan()?;
         if !o.no_build {
             self.build_all()?;
@@ -601,6 +649,7 @@ request_timeout_seconds = 120
                 tokens.len()
             ));
         }
+        self.deploy_factory()?;
         self.write_secrets()?;
         self.write_configs()?;
         ui::say("starting Payroof and Stor");
@@ -630,6 +679,10 @@ request_timeout_seconds = 120
         println!("  Stor    {}", self.stor);
         println!("  Store   http://<slug>.{suffix}  (e.g. http://shop.{suffix}; on this Mac)");
         println!("  Faucet  {} (Anvil account 0)", chain::payer()?);
+        println!(
+            "  Factory {} (deposit contracts, Anvil only)",
+            self.factory_address()?
+        );
         if let Some(ip) = &self.lan_ip {
             println!(
                 "  iPhone  same Wi-Fi as this Mac ({ip}): roofer ios --local installs the test Wallet"
@@ -829,8 +882,30 @@ fn utc_now() -> String {
     )
 }
 
+/// `PAYROOF_FEE_BPS`: the fee of new deposit addresses, none when unset or 0.
+fn fee_bps(value: Option<&str>) -> Result<Option<u16>> {
+    let Some(value) = value.filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let bps: u16 = value
+        .parse()
+        .ok()
+        .filter(|bps| *bps <= 500)
+        .context("PAYROOF_FEE_BPS must be 0..500 (basis points)")?;
+    Ok((bps > 0).then_some(bps))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_the_local_fee() {
+        assert_eq!(super::fee_bps(None).unwrap(), None);
+        assert_eq!(super::fee_bps(Some("0")).unwrap(), None);
+        assert_eq!(super::fee_bps(Some("100")).unwrap(), Some(100));
+        assert!(super::fee_bps(Some("501")).is_err());
+        assert!(super::fee_bps(Some("1%")).is_err());
+    }
+
     #[test]
     fn formats_utc_timestamps() {
         let now = super::utc_now();

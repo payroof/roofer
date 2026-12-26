@@ -1,3 +1,8 @@
+---
+title: Workspace
+description: Where Roofer expects the projects and keeps its data.
+---
+
 # Workspace layout
 
 `roofer` expects the projects as siblings in one workspace directory:

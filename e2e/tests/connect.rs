@@ -13,18 +13,16 @@ mod common;
 
 use common::*;
 use serde_json::Value;
-use wallet::ffi::Wallet;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_store_made_on_stors_page_is_connected_with_a_key_from_the_wallet() {
     let dir = temp_dir("connect");
     let anvil = Anvil::start(31337).await;
-    let watch = Watch {
-        anvil: &anvil,
-        name: "Anvil",
-        tokens: vec![],
-    };
-    let (payroof, _payroof) = payroof(&[watch], &dir).await;
+    anvil.deploy_factory().await;
+    let watch = Watch::new(&anvil, "Anvil", vec![]);
+    let network = watch.network();
+    let server = Payroof::start(&[watch], &dir, 0).await;
+    let payroof = server.origin.clone();
     let (stor, app, memory) = stor(&payroof).await;
 
     // 1. Stor's page: the store and its tabs, nothing about payments.
@@ -50,41 +48,33 @@ async fn a_store_made_on_stors_page_is_connected_with_a_key_from_the_wallet() {
     );
 
     // 2. The Wallet's project; New store is refused, Connect store gives URL and KEY.
-    // SAFETY: set before the Wallet core reads the environment, by every test alike.
-    unsafe { std::env::set_var("PAYROOF_WALLET_LOCAL_DEVELOPMENT", "1") };
     let (p, s) = (payroof.clone(), stor.clone());
     let (refused, connected, grants) = blocking(move || {
-        let wallet = Wallet::create(MERCHANT_MNEMONIC.into(), PIN.into()).expect("wallet");
-        wallet.unlock(PIN.into()).expect("unlock");
-        assert_eq!(wallet.add_project("Main".into(), Some(0)).unwrap(), 0);
-        wallet
-            .connect(p.clone(), PROJECT.into(), 0)
-            .expect("connect");
-        let refused: Value = serde_json::from_str(
+        let wallet = restored_wallet();
+        let answer = connect_project(&wallet, &p, "bip32", &[network]);
+        let id = answer["project"]["id"].as_str().unwrap().to_string();
+        let refused = parse(
             &wallet
                 .create_store(
                     p.clone(),
-                    PROJECT.into(),
+                    id.clone(),
                     s,
                     "shop".into(),
                     format!("mem:{SHEET}"),
                 )
                 .expect("create store"),
-        )
-        .unwrap();
+        );
         assert!(
             wallet
-                .create_store_key(p.clone(), PROJECT.into(), "Not A Store".into())
+                .create_store_key(p.clone(), id.clone(), "Not A Store".into())
                 .is_err()
         );
-        let connected: Value = serde_json::from_str(
+        let connected = parse(
             &wallet
-                .create_store_key(p.clone(), PROJECT.into(), "shop".into())
+                .create_store_key(p.clone(), id.clone(), "shop".into())
                 .expect("store key"),
-        )
-        .unwrap();
-        let grants: Value =
-            serde_json::from_str(&wallet.grants(p, PROJECT.into()).unwrap()).unwrap();
+        );
+        let grants = parse(&wallet.grants(p, id).unwrap());
         (refused, connected, grants)
     })
     .await;
@@ -103,7 +93,7 @@ async fn a_store_made_on_stors_page_is_connected_with_a_key_from_the_wallet() {
     assert_eq!(named.len(), 1, "{grants}");
     assert_eq!(
         named[0]["permissions"],
-        serde_json::json!(["references", "paths", "webhooks"])
+        serde_json::json!(["references", "webhooks"])
     );
 
     // 3. Pasted into the Payments tab: Stor connects and lists the project's tokens.

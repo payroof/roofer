@@ -5,6 +5,37 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-26
+
+For Payroof 0.7.0, Stor 0.5.0 and Wallet 0.5.0.
+
+### Breaking
+
+- A state directory of 0.2.0 cannot be used: Payroof 0.7 and Stor 0.5 start from empty databases.
+  `roofer up` says so; run `roofer reset --yes` (Wallet data and keys are kept).
+- The end-to-end `holdings` test is gone, with Payroof's holdings index, path feed and outgoing
+  movements.
+
+### Added
+
+- A documentation site, <https://payroof.github.io/roofer/>, with a guide for getting started.
+- `roofer up` deploys Payroof's deposit factory on Anvil, deterministically and once, and offers
+  deposit contracts (`create2` projects) there. The real networks get no factory.
+- `PAYROOF_FEE_BPS` charges a test fee on new deposit addresses.
+- `payments` end-to-end tests, for `bip32` and `create2` projects: checkout to delivery, restarts,
+  late and delayed payments, expiry, a chain added later, stray payments, the Wallet's address
+  list, full check and recovery, Send and collecting with Payroof stopped.
+
+### Changed
+
+- Generated configurations carry `retain_minimum` for every asset (0.0005 ETH and one token
+  locally) and `create2_factory` on Anvil only.
+- The end-to-end tests follow the new releases: the Wallet's `connect_project`, `project_sync`,
+  full check, export/import and `sweep_preview`; Stor's webhook-only payment states, where a
+  payment late by its block's time is left to the seller instead of delivered; Payroof's events
+  with `index` and `block.time`.
+- CI runs the end-to-end tests with Foundry 1.5.1.
+
 ## [0.2.0] - 2026-12-21
 
 ### Changed

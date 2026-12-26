@@ -1,8 +1,16 @@
+---
+title: Troubleshooting
+description: What Roofer errors mean and how to fix them.
+---
+
 # Troubleshooting
 
+- **"holds the chain and databases of an earlier release"**: Payroof 0.7 and Stor 0.5 start from
+  empty databases. `roofer reset --yes` deletes the local chain and databases and keeps Wallet
+  data and keys.
 - **"not inside the Payroof workspace"**: `cd` into the workspace (the directory holding
   `payroof/`, `stor/` and `wallet/`) or set `ROOFER_ROOT`.
-- **"anvil (Foundry) not found" / "solc not found"**: install [Foundry](https://getfoundry.sh)
+- **"anvil and cast (Foundry) not found" / "solc not found"**: install [Foundry](https://getfoundry.sh)
   and `solc`; `roofer e2e` compiles its test tokens with `solc`.
 - **"no Apple development team found"**: sign in under Xcode → Settings → Accounts, or set
   `PAYROOF_APPLE_TEAM`. Without a team the local Wallet uses PIN only.

@@ -10,6 +10,12 @@ use std::process::Command;
 
 const LOCAL_TOKEN_SOL: &str = include_str!("../contracts/LocalToken.sol");
 
+/// The deterministic deployment proxy every Anvil chain starts with
+/// (https://github.com/Arachnid/deterministic-deployment-proxy).
+const DEPLOY_PROXY: &str = "0x4e59b44847b379578588920cA78FbF26c0B4956C";
+/// Payroof's factory salt (contracts/script/Deploy.s.sol).
+const FACTORY_SALT: &str = "payroof.factory.v1";
+
 #[derive(Clone, Debug)]
 pub struct Token {
     pub symbol: String,
@@ -145,11 +151,60 @@ pub fn eth_balance(owner: &str) -> Result<String> {
     Ok(units::format_units(&wei, 18))
 }
 
+fn has_code(address: &str) -> Result<bool> {
+    let code = rpc("eth_getCode", json!([address, "latest"]))?;
+    Ok(code.as_str().is_some_and(|c| c.len() > 2))
+}
+
 pub fn asset_id(address: &str) -> String {
     format!("{CHAIN}/erc20:{}", address.to_lowercase())
 }
 
 impl Ctx {
+    /// Where Payroof's deposit factory lives on every chain (contracts/vectors.json).
+    pub fn factory_address(&self) -> Result<String> {
+        let path = self.root.join("payroof/contracts/vectors.json");
+        let text =
+            std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+        let vectors: Value =
+            serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+        let address = vectors["deployed_factory"]
+            .as_str()
+            .ok_or_else(|| anyhow!("{} names no deployed_factory", path.display()))?;
+        evm_address(address)?;
+        Ok(address.to_string())
+    }
+
+    /// Deploys the deposit factory on the local chain, at the address it has everywhere.
+    /// Does nothing when it is there.
+    pub fn deploy_factory(&self) -> Result<()> {
+        let address = self.factory_address()?;
+        if has_code(&address)? {
+            ui::ok(format!("deposit factory at {address}"));
+            return Ok(());
+        }
+        let path = self.root.join("payroof/contracts/factory.creation.hex");
+        let code =
+            std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+        let salt = sys::capture(cast().args(["keccak", FACTORY_SALT]))?;
+        // The proxy takes the salt followed by the creation code as its whole calldata.
+        send(
+            &payer()?,
+            &[
+                DEPLOY_PROXY,
+                &format!("{salt}{}", code.trim().trim_start_matches("0x")),
+            ],
+        )?;
+        if !has_code(&address)? {
+            bail!(
+                "the factory did not appear at {address}: payroof/contracts/factory.creation.hex \
+                 and vectors.json do not match"
+            );
+        }
+        ui::ok(format!("deployed the deposit factory at {address}"));
+        Ok(())
+    }
+
     pub fn token_list(&self) -> Vec<Token> {
         let text = std::fs::read_to_string(&self.tokens).unwrap_or_default();
         text.lines()

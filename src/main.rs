@@ -19,6 +19,7 @@ use stack::{Service, UpOptions};
 const ENV_HELP: &str = "\
 Environment:
   PAYROOF_DEFAULT_TOKENS=\"TEST:6 USDC:6 DAI:18\"  tokens deployed on a fresh chain (\"\" = none)
+  PAYROOF_FEE_BPS=100            fee of new deposit-contract addresses on Anvil, 0..500 (default 0)
   PAYROOF_BIND_HOST=127.0.0.1    Anvil, Payroof and Stor only on this Mac (default 0.0.0.0: LAN access)
   PAYROOF_LAN_IP=192.168.1.20    the Mac's LAN address (default: Wi-Fi/Ethernet IP)
   STOR_GOOGLE_CREDENTIALS=FILE   Google service-account key: stores are Google Sheets (default: a
@@ -26,7 +27,7 @@ Environment:
   PAYROOF_APPLE_TEAM, PAYROOF_IOS_DEVICE, PAYROOF_IOS_BUNDLE_ID   Wallet signing and iPhone selection
   ROOFER_ROOT=DIR                the workspace (default: found from the current directory)
 
-Walkthrough (tokens → store → wallet → purchase → balances → transfer): roofer guide";
+Walkthrough (tokens → store → wallet → purchase → balances → send or collect): roofer guide";
 
 #[derive(Parser)]
 #[command(
@@ -179,7 +180,7 @@ enum Cmd {
     },
     /// Build the Payroof and Stor images and check them running together, hardened
     Docker,
-    /// Walkthrough: tokens → store → wallet → purchase → balances → transfer
+    /// Walkthrough: tokens → store → wallet → purchase → balances → send or collect
     Guide,
 }
 
@@ -325,7 +326,8 @@ fn guide(c: &Ctx) {
     - Settings → Networks & tokens → Add token: network Anvil, contract, symbol and decimals exactly
       as shown by roofer tokens. Repeat for every Anvil token.
     - Settings → Project → Connect: account Main, server {payroof}, a fresh project
-      name (e.g. shop) → Connect.
+      name (e.g. shop), and how addresses are made: regular addresses, or deposit contracts
+      (Anvil only; PAYROOF_FEE_BPS=100 roofer up charges a test fee on them) → Connect.
  4. {s4}: Wallet → New account (e.g. \"Buyer\"), open Receive, copy its address, then
       roofer fund 0xBUYER_ADDRESS            # 10 ETH + 1000 of every Anvil token
     (Optional: importing the public Anvil mnemonic gives accounts 1-3, which are always pre-funded.)
@@ -347,16 +349,17 @@ fn guide(c: &Ctx) {
     and the exact amount → Review → Confirm & sign locally. With 2 s blocks and 2 confirmations
     the order turns Delivered within ~10 s (roofer mine 3 speeds it up).
     No wallet at hand? roofer send USDC 5 0xCHECKOUT_ADDRESS pays from the faucet.
-    Paying after the payment window still delivers while the product is in stock.
- 8. {s8}: Wallet → select Main → Refresh (nothing refreshes on its own; the
-    line under the total shows each network and source as it is read): new payment addresses
-    are added, ETH and every token added in step 3 show their balances, and Activity lists
-    every incoming and outgoing transfer of those assets, read by the Wallet itself from the
-    chain (no Payroof involved). Cross-check: roofer balance 0xADDRESS
- 9. {s9}: Send → source = a payment address → asset → any recipient (e.g. the Buyer
-    or roofer accounts) → Review → Confirm & sign locally → Activity.
-    ETH: leave room for the shown maximum fee. ERC-20: the source address needs a little ETH
-    for gas first:  roofer send ETH 0.01 0xPAYMENT_ADDRESS
+    A payment made after the payment window is never delivered: the order goes to manual
+    review, for the seller to settle.
+ 8. {s8}: Wallet → select Main → Refresh (nothing refreshes on its own): the paid
+    addresses are read from Payroof and their balances from the chain. \"Check all addresses\"
+    reads every address ever issued, without Payroof, and also finds small or late payments.
+    Cross-check: roofer balance 0xADDRESS
+ 9. {s9}: regular addresses: Send → asset → any recipient (e.g. the Buyer or
+    roofer accounts) → Review → Confirm & sign locally. Deposit contracts:
+    Collect payments → asset → Review → Confirm. Gas for contracts, and for tokens at
+    addresses without ETH, comes from the account's own address:
+    roofer send ETH 0.1 0xMERCHANT
 10. {s10}: roofer down, later roofer up — chain, stores, orders and the Wallet resume.
 
 {iphone}
@@ -391,7 +394,7 @@ fn guide(c: &Ctx) {
    with a new project name, since the old Payroof database is gone). Add --wallet to wipe it too.",
         networks = b("Networks"),
         services = b("Services"),
-        walk = b("Walkthrough: tokens → store → wallet → purchase → balances → transfer"),
+        walk = b("Walkthrough: tokens → store → wallet → purchase → balances → send or collect"),
         s1 = b("Start"),
         s2 = b("More tokens"),
         s3 = b("Wallet setup"),
@@ -400,7 +403,7 @@ fn guide(c: &Ctx) {
         s6 = b("Edit the store in the sheet"),
         s7 = b("Purchase"),
         s8 = b("See merchant funds"),
-        s9 = b("Transfer out"),
+        s9 = b("Send or collect"),
         s10 = b("Stop / resume"),
         iphone = b("iPhone and Mac on the same Wi-Fi"),
         notes = b("Notes"),

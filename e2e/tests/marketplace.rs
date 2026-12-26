@@ -1,5 +1,6 @@
 //! A busy store, end to end: two Anvil chains, four ERC-20 tokens plus the native coin,
-//! the real Payroof binary, Stor and the merchant's Payroof Wallet.
+//! the real Payroof binary, Stor and the merchant's Payroof Wallet. `payments.rs` follows
+//! the money of both address modes; this one is about the store.
 //!
 //! 1. Setup: tokens BNB, POL, USDC (EIP-2612 + EIP-3009), USDT (Tether-like) on chain A,
 //!    USDC on chain B; Payroof watches all of them; the Wallet creates the store and a
@@ -7,12 +8,12 @@
 //! 2. Races: customers check out the last units of a product at the same instant.
 //! 3. Payments by 10 customers: exact, in parts, overpaid, the wrong token, the wrong
 //!    network, a cart split into payments, a four-product order.
-//! 4. Deadlines: no payment, a late payment with stock, a late payment without stock, a
-//!    partial payment, a payment still unconfirmed when the window ends.
+//! 4. Deadlines: no payment, a late payment with and without stock left (never delivered),
+//!    a partial payment, a payment made in time and confirmed after the window.
 //! 5. Webhooks: forged, stale, replayed and mismatched events.
 //! 6. Books: stock counters, allocations, payments and History agree.
-//! 7. Wallet: payment addresses found and derived, balances where customers paid, and
-//!    sends from many addresses that hold the token but not the coin for gas.
+//! 7. Wallet: paid addresses read from Payroof and derived, balances where customers paid,
+//!    and sends from many addresses that hold the token but not the coin for gas.
 //!
 //! Correctness checks are collected, so one run reports every defect; the test fails at
 //! the end if there is any. Needs `anvil`, `solc` and the Payroof release binary
@@ -25,7 +26,6 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 /// Defects found; reported together at the end.
 #[derive(Default, Clone)]
@@ -58,7 +58,7 @@ struct World {
     merchant: Merchant,
     found: Findings,
     customers: Mutex<HashMap<usize, Arc<Customer>>>,
-    _payroof: Process,
+    _payroof: Payroof,
 }
 
 impl World {
@@ -96,15 +96,9 @@ impl World {
         self.customers.lock().unwrap().insert(n, c.clone());
         c
     }
-    /// Ends an order's payment window now (instead of waiting 30 minutes); Stor's
-    /// worker expires it within a second.
+    /// Ends an order's payment window now; Stor's worker settles it within two seconds.
     async fn end_window(&self, order: &str) {
-        sqlx::query("UPDATE orders SET expires_at=? WHERE id=?")
-            .bind(stortop::time::now() - 1)
-            .bind(order)
-            .execute(&self.app.db)
-            .await
-            .unwrap();
+        end_window(&self.app, order, stortop::time::now()).await;
     }
     async fn available(&self, sku: &str) -> i64 {
         sqlx::query_scalar("SELECT capacity-reserved-sold FROM products WHERE sku=?")
@@ -193,41 +187,19 @@ async fn setup() -> World {
         )
         .await;
     }
-    let (payroof, process) = payroof(
-        &[
-            Watch {
-                anvil: &a,
-                name: "Anvil",
-                tokens: vec![&t.usdc, &t.usdt, &t.bnb, &t.pol],
-            },
-            Watch {
-                anvil: &b,
-                name: "Anvil B",
-                tokens: vec![&t.usdc_b],
-            },
-        ],
-        &dir,
-    )
-    .await;
+    a.deploy_factory().await;
+    b.deploy_factory().await;
+    let watches = [
+        Watch::new(&a, "Anvil", vec![&t.usdc, &t.usdt, &t.bnb, &t.pol]),
+        Watch::new(&b, "Anvil B", vec![&t.usdc_b]),
+    ];
+    let networks = watches.iter().map(Watch::network).collect();
+    let server = Payroof::start(&watches, &dir, 0).await;
+    let payroof = server.origin.clone();
     let (stor, app, memory) = stor(&payroof).await;
     let catalog = CATALOG
         .iter()
-        .map(|(sku, price, stock)| {
-            vec![
-                sku.to_string(),
-                format!("The {sku}"),
-                format!("A test {sku}"),
-                price.to_string(),
-                stock.to_string(),
-                // Access, From, Until, Ask and Images stay empty; Delivery is the last column.
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                format!("code-{sku}"),
-            ]
-        })
+        .map(|(sku, price, stock)| product(sku, price, *stock))
         .collect();
     let rates = [
         (a.native(), "3000"),
@@ -239,7 +211,17 @@ async fn setup() -> World {
         (t.pol.asset.clone(), "0.5"),
     ];
     let rates: Vec<(&str, &str)> = rates.iter().map(|(a, r)| (a.as_str(), *r)).collect();
-    let merchant = Merchant::open(&payroof, &stor, &app, &memory, &rates, Some(catalog)).await;
+    let merchant = Merchant::open(
+        &payroof,
+        &stor,
+        &app,
+        &memory,
+        networks,
+        "bip32",
+        &rates,
+        Some(catalog),
+    )
+    .await;
     let status = &memory.tab("Payments").rows[3][1];
     assert!(status.starts_with("Live · 20 products"), "{status}");
     World {
@@ -252,7 +234,7 @@ async fn setup() -> World {
         merchant,
         found: Findings::default(),
         customers: Mutex::default(),
-        _payroof: process,
+        _payroof: server,
     }
 }
 
@@ -531,7 +513,6 @@ async fn payments(w: &World, open: Open) -> Paid {
     c4.add("poster", 1).await.ok();
     let o = c4.checkout(&t.pol.asset, &["poster"]).await.ok();
     w.pay(4, &t.bnb.asset, &address(&o), amount(&o)).await;
-    tokio::time::sleep(Duration::from_secs(5)).await;
     review_stray(&c4, &o, &t.bnb.asset).await;
     w.pay(4, &t.pol.asset, &address(&o), amount(&o)).await;
     paid.push((4, delivered_after_stray(&c4, &o).await));
@@ -587,7 +568,6 @@ async fn payments(w: &World, open: Open) -> Paid {
     c7.add("mug", 1).await.ok();
     let o = c7.checkout(&t.usdc.asset, &["mug"]).await.ok();
     w.pay(7, &t.usdc_b.asset, &address(&o), amount(&o)).await;
-    tokio::time::sleep(Duration::from_secs(5)).await;
     review_stray(&c7, &o, &t.usdc_b.asset).await;
     w.pay(7, &t.usdc.asset, &address(&o), amount(&o)).await;
     paid.push((7, delivered_after_stray(&c7, &o).await));
@@ -633,7 +613,8 @@ async fn deadlines(w: &World) {
     c.wait_status(&id(&o), "expired", 30).await;
     assert_eq!(w.available("hoodie").await, 2);
 
-    // Paid in full after the window, the stock still there: delivered.
+    // Paid in full after the window (by the block's time), the stock still there: the
+    // money is the seller's to answer for, never delivered automatically.
     let c = w.customer(11).await;
     c.add("art", 1).await.ok();
     let o = c.checkout(&t.pol.asset, &["art"]).await.ok();
@@ -641,12 +622,11 @@ async fn deadlines(w: &World) {
     c.wait_status(&id(&o), "expired", 30).await;
     assert_eq!(w.available("art").await, 1);
     w.pay(1, &t.pol.asset, &address(&o), amount(&o)).await;
-    let late = c.wait_status(&id(&o), "delivered", 60).await;
-    assert_eq!(late["delivery"][0], "code-art");
-    assert_eq!(w.available("art").await, 0);
+    let late = c.wait_status(&id(&o), "manual_review", 60).await;
+    assert!(late.get("delivery").is_none(), "{late}");
+    assert_eq!(w.available("art").await, 1);
 
-    // Paid in full after the window, but someone else bought the last one meanwhile:
-    // `late_payment`, never sold twice.
+    // Paid late after someone else bought the last one: never sold twice.
     let slow = w.customer(12).await;
     slow.add("vip", 1).await.ok();
     let late = slow.checkout(&t.usdt.asset, &["vip"]).await.ok();
@@ -660,7 +640,7 @@ async fn deadlines(w: &World) {
     quick.wait_status(&id(&first), "delivered", 60).await;
     w.pay(2, &t.usdt.asset, &address(&late), amount(&late))
         .await;
-    let refused = slow.wait_status(&id(&late), "late_payment", 60).await;
+    let refused = slow.wait_status(&id(&late), "manual_review", 60).await;
     assert!(refused.get("delivery").is_none(), "{refused}");
     let sold: i64 = sqlx::query_scalar("SELECT sold FROM products WHERE sku='vip'")
         .fetch_one(&w.app.db)
@@ -669,7 +649,7 @@ async fn deadlines(w: &World) {
     assert_eq!(sold, 1, "vip sold once");
 
     // Part paid, then the window ends: manual review, the stock released; the rest
-    // arrives later and the order is delivered (the stock is still there).
+    // arrives late, so the order stays with the seller.
     let c = w.customer(14).await;
     c.add("bag", 1).await.ok();
     let o = c.checkout(&t.usdt.asset, &["bag"]).await.ok();
@@ -681,29 +661,45 @@ async fn deadlines(w: &World) {
     assert_eq!(w.available("bag").await, 3);
     w.pay(4, &t.usdt.asset, &address(&o), t.usdt.units("25"))
         .await;
-    c.wait_status(&id(&o), "delivered", 60).await;
-    assert_eq!(w.available("bag").await, 2);
+    let view = eventually("the rest counted", 60, || async {
+        let view = c.order(&id(&o)).await;
+        (paid(&view) == amount(&o) && view["remaining"] == "0").then_some(view)
+    })
+    .await;
+    assert_eq!(view["status"], "manual_review", "{view}");
+    assert_eq!(w.available("bag").await, 3);
 
-    // Paid in full, seen but not yet confirmed when the window ends (block production
-    // paused): manual review; the confirmation then delivers it.
+    // Paid in full in time, seen but not yet confirmed when the window ends (block
+    // production paused): it stays `seen`, its stock held, and the confirmation delivers.
     let c = w.customer(15).await;
     c.add("ticket", 1).await.ok();
     let o = c.checkout(&t.usdt.asset, &["ticket"]).await.ok();
     w.a.mining(false).await;
-    let data = format!("a9059cbb{}{}", pad(&address(&o)), word(amount(&o)));
-    w.a.rpc(
-        "eth_sendTransaction",
-        json!([{"from": w.a.accounts[5], "to": t.usdt.address, "data": format!("0x{data}")}]),
-    )
-    .await;
+    let hash =
+        w.a.submit_token(&t.usdt.address, &w.a.accounts[5], &address(&o), amount(&o))
+            .await;
     w.a.rpc("evm_mine", json!([])).await;
     c.wait_status(&id(&o), "seen", 30).await;
-    w.end_window(&id(&o)).await;
-    let review = c.wait_status(&id(&o), "manual_review", 30).await;
+    let at = w.a.block_time(&hash).await.max(stortop::time::now());
+    end_window(&w.app, &id(&o), at).await;
+    // Looked at again after the deadline: the next look is at the hold end.
+    eventually("the order settled after its window", 30, || async {
+        let due: Option<i64> = sqlx::query_scalar("SELECT due_at FROM orders WHERE id=?")
+            .bind(id(&o))
+            .fetch_one(&w.app.db)
+            .await
+            .unwrap();
+        due.is_some_and(|due| due > stortop::time::now() + 3600)
+            .then_some(())
+    })
+    .await;
+    let held = c.order(&id(&o)).await;
+    assert_eq!(held["status"], "seen", "{held}");
     w.found.check(
-        review["remaining"] == "0",
-        format!("a fully paid, unconfirmed order shows something remaining: {review}"),
+        held["remaining"] == "0",
+        format!("a fully paid, unconfirmed order shows something remaining: {held}"),
     );
+    assert_eq!(w.available("ticket").await, 1);
     w.a.mining(true).await;
     c.wait_status(&id(&o), "delivered", 60).await;
 }
@@ -722,7 +718,9 @@ async fn webhooks(w: &World, settled: &Paid) {
                 "project": project, "reference": reference["id"], "chain": w.a.chain,
                 "asset": asset, "address": address,
                 "transaction": format!("0x{}", "ab".repeat(32)), "amount": amount.to_string(),
-                "block": {"height": "1", "hash": format!("0x{}", "cd".repeat(32))}
+                "index": 0,
+                "block": {"height": "1", "hash": format!("0x{}", "cd".repeat(32)),
+                          "time": stortop::time::rfc(stortop::time::now())}
             })
             .to_string()
         };
@@ -952,10 +950,6 @@ async fn books(w: &World) {
                     .any(|(order, status, _)| *order == r[1] && status == "manual_review")
         })
         .count();
-    assert!(
-        earlier_reviews > 0,
-        "an order reviewed, then paid: {history:?}"
-    );
     let strays: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM stray_payments WHERE confirmed=1")
         .fetch_one(db)
         .await
@@ -982,10 +976,6 @@ async fn books(w: &World) {
         history.iter().any(|r| r[8] == "manual review"),
         "a manual review is in History"
     );
-    assert!(
-        history.iter().any(|r| r[8] == "late payment"),
-        "a late payment is in History"
-    );
     // History records what an order cost (15 USDT a cap); an overpayment is visible
     // only on-chain.
     for row in history.iter().filter(|r| r[2] == "cap") {
@@ -997,7 +987,21 @@ async fn books(w: &World) {
 async fn wallet(w: &World, paid: &Paid) {
     let t = &w.t;
     let m = &w.merchant;
-    let found = m.discover().await;
+    // Every paid address Payroof lists, and the account's own derivation of each index.
+    let books = m.books.clone();
+    let found: HashMap<String, String> = blocking(move || {
+        let summary = books.sync();
+        books.check("known");
+        (0..summary["next_address_index"].as_u64().unwrap())
+            .map(|index| {
+                let path = format!("m/44'/60'/0'/1/{index}");
+                let derived = parse(&books.wallet.exact_path(path.clone()).unwrap());
+                let address = derived["address"].as_str().unwrap().to_ascii_lowercase();
+                (path, address)
+            })
+            .collect()
+    })
+    .await;
     let paths: HashMap<String, String> =
         found.iter().map(|(p, a)| (a.clone(), p.clone())).collect();
 
@@ -1012,9 +1016,8 @@ async fn wallet(w: &World, paid: &Paid) {
             paths.get(&m.receive).cloned().unwrap_or_default()
         ),
     );
-    let wallet = m.wallet.clone();
-    let fresh: Value =
-        blocking(move || serde_json::from_str(&wallet.address(0, None).unwrap()).unwrap()).await;
+    let wallet = m.books.wallet.clone();
+    let fresh: Value = blocking(move || parse(&wallet.address(0, None).unwrap())).await;
     let c = w.customer(17).await;
     c.add("font", 1).await.ok();
     let next = c.checkout(&t.usdc.asset, &["font"]).await.ok();
@@ -1034,8 +1037,6 @@ async fn wallet(w: &World, paid: &Paid) {
     )
     .await;
     w.pay(0, &t.usdc.asset, &m.receive, amount(&next)).await;
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    assert_eq!(c.order(&id(&next)).await["status"], "awaiting_payment");
     w.end_window(&id(&next)).await;
     c.wait_status(&id(&next), "expired", 30).await;
 
@@ -1047,7 +1048,7 @@ async fn wallet(w: &World, paid: &Paid) {
             .unwrap_or_else(|| panic!("{address} found by the Wallet"))
             .clone();
         let (wallet, chain, asset) = (
-            m.wallet.clone(),
+            m.books.wallet.clone(),
             order["chain"].as_str().unwrap().to_string(),
             order["asset"].as_str().unwrap().to_string(),
         );
@@ -1065,37 +1066,22 @@ async fn wallet(w: &World, paid: &Paid) {
         assert_eq!(balances[0], order["paid"].as_str().unwrap(), "{order}");
     }
 
-    // Sweep all USDT to an outside address. No payment address that holds USDT has
-    // ETH for gas; the addresses paid in ETH do and pay for the rest.
-    let usdt_total: u128 = {
-        let mut total = 0;
-        for address in found.values() {
-            total += w.a.token_balance(&t.usdt.address, address).await;
-        }
-        total
-    };
+    // Send all USDT to an outside address. No payment address that holds USDT has ETH
+    // for gas: the merchant's Receive address pays it.
+    let mut usdt_total = 0;
+    for address in found.values() {
+        usdt_total += w.a.token_balance(&t.usdt.address, address).await;
+    }
     let treasury = "0x2222222222222222222222222222222222222222";
-    // The holdings index lists the addresses holding USDT, so the addresses customers paid
-    // ETH to are not among the sources: the merchant's own Receive address pays the gas.
     w.a.set_balance(&m.receive, ETHER).await;
-    // Payroof has to have confirmed what customers paid before it can list it.
-    eventually("USDT in the holdings index", 60, || async {
-        let wallet = m.wallet.clone();
-        let origin = m.payroof.clone();
-        let totals: Value = serde_json::from_str(
-            &blocking(move || wallet.holdings(origin, PROJECT.into()).unwrap()).await,
-        )
-        .unwrap();
-        totals["assets"]
-            .as_array()?
-            .iter()
-            .any(|a| {
-                a["asset"] == t.usdt.asset.as_str() && a["total"] == usdt_total.to_string().as_str()
-            })
-            .then_some(())
+    // Everything paid is confirmed by now; read it once more before planning.
+    let books = m.books.clone();
+    blocking(move || {
+        books.sync();
+        books.check("known")
     })
     .await;
-    let plan = plan_send(w, 0, &t.usdt, treasury, usdt_total, None, true).await;
+    let plan = plan_send(w, 0, &t.usdt, treasury, usdt_total, None, "known").await;
     let plan = plan.get("plan").unwrap_or_else(|| panic!("{plan}")).clone();
     let kinds: Vec<&str> = plan["steps"]
         .as_array()
@@ -1117,8 +1103,8 @@ async fn wallet(w: &World, paid: &Paid) {
 }
 
 /// Opens a send session of `token` from account `slot` and plans `amount` of it (the
-/// Wallet core's one Send). With `indexed` the session reads the project's holdings index
-/// and says so. Returns the plan, or the problem.
+/// Wallet core's one Send). `source` is where its addresses come from: the `known` paid
+/// ones of a project, or the account's `derived` range. Returns the plan, or the problem.
 async fn plan_send(
     w: &World,
     slot: u32,
@@ -1126,24 +1112,20 @@ async fn plan_send(
     to: &str,
     amount: u128,
     prefer: Option<&str>,
-    indexed: bool,
+    source: &'static str,
 ) -> Value {
-    let (wallet, rpc) = (w.merchant.wallet.clone(), w.a.url.clone());
-    let mut open = json!({"chain": w.a.chain, "asset": token.asset,
-                          "decimals": token.decimals, "slot": slot});
-    if indexed {
-        open["payroof"] = json!({"origin": w.merchant.payroof, "project": PROJECT});
-    }
+    let (wallet, rpc) = (w.merchant.books.wallet.clone(), w.a.url.clone());
+    let open = json!({"chain": w.a.chain, "asset": token.asset,
+                      "decimals": token.decimals, "slot": slot});
     let request = json!({"to": to, "amount": amount.to_string(), "prefer": prefer}).to_string();
     blocking(move || {
-        let opened: Value = serde_json::from_str(
+        let opened = parse(
             &wallet
                 .send_open(rpc, open.to_string(), false)
                 .expect("open"),
-        )
-        .unwrap();
-        assert_eq!(opened["source"], if indexed { "index" } else { "local" });
-        serde_json::from_str(&wallet.send_plan(request).expect("plan")).unwrap()
+        );
+        assert_eq!(opened["source"], source);
+        parse(&wallet.send_plan(request).expect("plan"))
     })
     .await
 }
@@ -1151,7 +1133,7 @@ async fn plan_send(
 /// Confirms the reviewed plan and runs it in rounds until it is finished; every step
 /// must be mined successfully, each within the fee that was reviewed.
 async fn execute(w: &World, anvil: &Anvil, plan: &Value) {
-    let wallet = w.merchant.wallet.clone();
+    let wallet = w.merchant.books.wallet.clone();
     let journal = Arc::new(Journal::default());
     let progress = blocking(move || run_send(&wallet, journal)).await;
     assert_eq!(progress["failed"], 0, "{progress} in {plan}");
@@ -1180,7 +1162,7 @@ async fn treasury_sends(w: &World) {
     let funder = w.a.accounts[19].clone();
     let recipient = "0x3333333333333333333333333333333333333333";
     for (slot, token) in [(1u32, &t.usdt), (2, &t.usdc), (3, &t.bnb), (4, &t.pol)] {
-        let wallet = m.wallet.clone();
+        let wallet = m.books.wallet.clone();
         let addresses = blocking(move || {
             assert_eq!(
                 wallet
@@ -1208,7 +1190,16 @@ async fn treasury_sends(w: &World) {
         w.a.set_balance(&addresses[4].1, ETHER / 10).await;
 
         // Too much: the problem says how much there is.
-        let problem = plan_send(w, slot, token, recipient, token.units("19.2"), None, false).await;
+        let problem = plan_send(
+            w,
+            slot,
+            token,
+            recipient,
+            token.units("19.2"),
+            None,
+            "derived",
+        )
+        .await;
         assert_eq!(
             problem["problem"]["code"], "insufficient_funds",
             "{problem}"
@@ -1223,7 +1214,7 @@ async fn treasury_sends(w: &World) {
             recipient,
             token.units("9"),
             Some(&addresses[0].0),
-            false,
+            "derived",
         )
         .await;
         let sources: Vec<String> = preferred["plan"]["sources"]
@@ -1236,7 +1227,7 @@ async fn treasury_sends(w: &World) {
 
         // The plan: the fewest sources (6.4, then 2.6 of the 5.8); the 6.4 address pays
         // its own gas and sponsors the other.
-        let plan = plan_send(w, slot, token, recipient, token.units("9"), None, false).await;
+        let plan = plan_send(w, slot, token, recipient, token.units("9"), None, "derived").await;
         let plan = plan.get("plan").unwrap_or_else(|| panic!("{plan}")).clone();
         let sources: Vec<(String, String)> = plan["sources"]
             .as_array()
@@ -1296,7 +1287,7 @@ async fn treasury_sends(w: &World) {
         for (_, a) in &addresses {
             w.a.set_balance(a, 0).await;
         }
-        let stuck = plan_send(w, slot, token, recipient, token.units("3"), None, false).await;
+        let stuck = plan_send(w, slot, token, recipient, token.units("3"), None, "derived").await;
         let code = stuck["problem"]["code"]
             .as_str()
             .unwrap_or_default()

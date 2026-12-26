@@ -2,8 +2,8 @@
 
 **One command to run the whole local Payroof stack, and to test it end to end.**
 
-`roofer` starts an Anvil chain, Payroof, Stor and the isolated Payroof Wallet on your
-machine, acts as the faucet, and runs the end-to-end tests of the three projects together.
+`roofer` starts an Anvil chain (with Payroof's deposit factory), Payroof, Stor and the
+isolated Payroof Wallet on your machine, acts as the faucet, and runs the end-to-end tests of the three projects together.
 
 ```text
                  roofer  (up, down, status, logs, e2e)
@@ -23,7 +23,7 @@ machine, acts as the faucet, and runs the end-to-end tests of the three projects
 | Start or stop the local stack | `roofer up`, `roofer down` |
 | Get test money and tokens | `roofer fund`, `roofer send`, `roofer token add` |
 | Try it on an iPhone | `roofer ios` |
-| Check the projects work together (purchases, holdings, Send) | `roofer e2e`, `roofer docker` |
+| Check the projects work together (purchases, both address modes, Send, collecting) | `roofer e2e`, `roofer docker` |
 | Be walked through it | `roofer guide` |
 
 ## Requirements
@@ -55,7 +55,7 @@ From anywhere inside your workspace (or with `ROOFER_ROOT=/path/to/workspace`):
 
 ```sh
 roofer up        # build, start Anvil + Payroof + Stor, open the Wallet
-roofer guide     # walkthrough: tokens, store, wallet, purchase, balances, transfer
+roofer guide     # walkthrough: tokens, store, wallet, purchase, balances, send or collect
 roofer status    # what is running
 roofer down      # stop everything (chain state is kept)
 ```
@@ -64,10 +64,13 @@ roofer down      # stop everything (chain state is kept)
 
 ## Documentation
 
+Read it at **[payroof.github.io/roofer](https://payroof.github.io/roofer/)**, or here:
+
+- [Getting started](docs/getting-started.md)
 - [Commands](docs/commands.md)
 - [Environment variables](docs/environment.md)
 - [iOS and Apple signing](docs/ios.md)
-- [End-to-end tests](docs/e2e.md): a purchase, a busy marketplace, and the holdings index with Send from many payment addresses
+- [End-to-end tests](docs/e2e.md): a purchase, a busy marketplace, and the money of both address modes from checkout to Send and collect
 - [Workspace layout](docs/workspace.md)
 - [Troubleshooting](docs/troubleshooting.md)
 

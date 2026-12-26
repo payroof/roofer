@@ -1,3 +1,8 @@
+---
+title: Wallet on an iPhone
+description: Sign the Wallet, install it on an iPhone and connect it to the local stack.
+---
+
 # iOS and Apple signing
 
 ## Local Wallet on the Mac

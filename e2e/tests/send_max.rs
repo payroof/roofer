@@ -48,7 +48,7 @@ async fn max_for_the_networks_coin_is_what_review_accepts() {
     let opened: Value =
         serde_json::from_str(&blocking(move || w.send_open(rpc, open, false).unwrap()).await)
             .unwrap();
-    assert_eq!(opened["source"], "local", "no project is connected");
+    assert_eq!(opened["source"], "derived", "no project is connected");
     let plan = |request: Value| {
         let w = wallet.clone();
         async move {

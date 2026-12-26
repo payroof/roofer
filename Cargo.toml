@@ -1,7 +1,7 @@
 [package]
 name = "roofer"
 description = "Command line for the Payroof workspace: run the local stack (Anvil, Payroof, Stor, Wallet) and its end-to-end tests"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -10,7 +10,7 @@ repository = "https://github.com/payroof/roofer"
 keywords = ["payroof", "anvil", "cli", "devtools"]
 categories = ["command-line-utilities", "development-tools"]
 # The end-to-end tests need the workspace sources; they are not part of the published crate.
-exclude = ["e2e", "rust-toolchain.toml"]
+exclude = ["/docs", "/e2e", "/rust-toolchain.toml"]
 
 [dependencies]
 anyhow = "1.0.105"
