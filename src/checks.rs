@@ -142,8 +142,8 @@ pub fn docker_checks(root: &Path) -> Result<()> {
                         "PAYROOF_MASTER_KEY",
                         "PAYROOF_CURSOR_KEY",
                         "PAYROOF_ALTCHA_KEY",
-                        "STORTOP_MASTER_KEY",
-                        "STORTOP_ALTCHA_KEY",
+                        "STOR_MASTER_KEY",
+                        "STOR_ALTCHA_KEY",
                     ]
                     .map(|k| (k, "x")),
                 ),
@@ -204,14 +204,14 @@ retain_minimum = "500000000000000"
 "#
         ),
     )?;
-    let stor_toml = work.join("stortop.toml");
+    let stor_toml = work.join("stor.toml");
     std::fs::write(
         &stor_toml,
         format!(
-            r#"bind = "0.0.0.0:8081"
+            r#"bind = "0.0.0.0:8080"
 origin = "http://127.0.0.1:{STOR_PORT}"
 store_suffix = "stor.localhost:{STOR_PORT}"
-database = "sqlite:///data/stortop.sqlite"
+database = "sqlite:///data/stor.sqlite"
 payroof_origins = ["http://payroof:8080"]
 development = true
 "#
@@ -278,13 +278,13 @@ development = true
     .map(String::from)
     .to_vec();
     args.extend(hardened.map(String::from));
-    args.extend(["-p".into(), format!("127.0.0.1:{STOR_PORT}:8081")]);
-    for k in ["STORTOP_MASTER_KEY", "STORTOP_ALTCHA_KEY"] {
+    args.extend(["-p".into(), format!("127.0.0.1:{STOR_PORT}:8080")]);
+    for k in ["STOR_MASTER_KEY", "STOR_ALTCHA_KEY"] {
         args.extend(["-e".into(), format!("{k}={}", key()?)]);
     }
     args.extend([
         "-v".into(),
-        format!("{}:/etc/stortop/stortop.toml:ro", stor_toml.display()),
+        format!("{}:/etc/stor/stor.toml:ro", stor_toml.display()),
         "stor:dev".into(),
     ]);
     docker(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
@@ -341,7 +341,7 @@ development = true
         "--network",
         &network,
         "--entrypoint",
-        "/usr/local/bin/stortop",
+        "/usr/local/bin/stor",
         "stor:dev",
         "healthcheck",
         "http://payroof:8080/readyz",

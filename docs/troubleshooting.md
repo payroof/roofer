@@ -5,8 +5,8 @@ description: What Roofer errors mean and how to fix them.
 
 # Troubleshooting
 
-- **"holds the chain and databases of an earlier release"**: Payroof 0.7 and Stor 0.5 start from
-  empty databases. `roofer reset --yes` deletes the local chain and databases and keeps Wallet
+- **"holds the chain and databases of an earlier release"**: a new version of Payroof or Stor
+  can start from an empty database. `roofer reset --yes` deletes the local chain and databases and keeps Wallet
   data and keys.
 - **"not inside the Payroof workspace"**: `cd` into the workspace (the directory holding
   `payroof/`, `stor/` and `wallet/`) or set `ROOFER_ROOT`.
@@ -21,7 +21,7 @@ description: What Roofer errors mean and how to fix them.
   `STOR_GOOGLE_CREDENTIALS` (see [environment](environment.md)).
 - **Wallet cannot see payments after a reset**: the Payroof database is gone; connect the
   Wallet again with a new project name.
-- **macOS asks about incoming connections** for `payroof` and `stortop`: allow them for LAN
+- **macOS asks about incoming connections** for `payroof` and `stor`: allow them for LAN
   access, or use `PAYROOF_BIND_HOST=127.0.0.1`.
 - **Anything else**: `roofer status` and `roofer logs [anvil|payroof|stor]`; as a last resort
   `roofer reset --yes`, which deletes the chain, databases, stores, orders and tokens.

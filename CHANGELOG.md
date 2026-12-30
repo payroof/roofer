@@ -5,6 +5,28 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-30
+
+For Payroof 0.10 to 0.13, Stor 0.10 and Wallet 0.9.
+
+### Breaking
+
+- A state directory of 0.4 cannot be used: Stor 0.10 starts from an empty database. `roofer up`
+  says so; run `roofer reset --yes` (Wallet data is kept).
+
+### Changed
+
+- The end-to-end tests run against Stor 0.10: its tabs, and columns and settings found by name.
+- The `purchase` test pays two orders to the one address of a product, told apart by their exact
+  amount, and checks that the Wallet finds one address with both payments.
+- The `marketplace` and `payments` tests read the Wallet's typed step results (`hash`, `reason`).
+
+### Fixed
+
+- `roofer up` and `roofer docker` start Stor under its new name: the command `stor`, the
+  `STOR_*` keys, `/etc/stor/stor.toml` and port 8080 in the container.
+- `roofer up` finds the macOS Wallet under its new name, `Payroof.app`.
+
 ## [0.4.0] - 2026-12-27
 
 For Payroof 0.10, Stor 0.6 and Wallet 0.8.

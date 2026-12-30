@@ -10,7 +10,7 @@ description: Where Roofer expects the projects and keeps its data.
 ```
 workspace/
 ├── payroof/   payment server
-├── stor/      storefronts (stortop)
+├── stor/      storefronts
 ├── wallet/    Payroof Wallet (Rust core + Apple apps)
 └── roofer/    this CLI and the end-to-end tests (e2e/)
 ```

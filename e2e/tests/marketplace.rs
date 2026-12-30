@@ -11,7 +11,7 @@
 //! 4. Deadlines: no payment, a late payment with and without stock left (never delivered),
 //!    a partial payment, a payment made in time and confirmed after the window.
 //! 5. Webhooks: forged, stale, replayed and mismatched events.
-//! 6. Books: stock counters, allocations, payments and History agree.
+//! 6. Books: stock counters, allocations, payments and the Orders tab agree.
 //! 7. Wallet: paid addresses read from Payroof and derived, balances where customers paid,
 //!    and sends from many addresses that hold the token but not the coin for gas.
 //!
@@ -222,7 +222,7 @@ async fn setup() -> World {
         Some(catalog),
     )
     .await;
-    let status = &memory.tab("Payments").rows[3][1];
+    let status = memory.setting("Store", "STATUS");
     assert!(status.starts_with("Live · 20 products"), "{status}");
     World {
         a,
@@ -841,7 +841,7 @@ async fn webhooks(w: &World, settled: &Paid) {
     c.wait_status(&id(&o), "manual_review", 30).await;
 }
 
-/// Stock counters, allocations, payments and History agree.
+/// Stock counters, allocations, payments and the Orders tab agree.
 async fn books(w: &World) {
     let db = &w.app.db;
     // Nothing left in a payment window by now.
@@ -917,7 +917,7 @@ async fn books(w: &World) {
             );
         }
     }
-    // History: a row per line of an order for each status it reached (delivered, late
+    // The Orders tab: a row per line of an order for each status it reached (delivered, late
     // payment, manual review), each once, and one row for each confirmed stray payment
     // (to refund). The orders' own statuses say which rows must exist; an order that was
     // reviewed and then paid has its review row as well.
@@ -934,13 +934,13 @@ async fn books(w: &World) {
         rows.iter()
             .any(|r| r[1] == *order && r[2] == *sku && r[8] == status)
     };
-    // History is written a little after the status changes.
-    let history = eventually("History rows", 30, || async {
-        let rows = w.memory.tab("History").rows;
+    // The tab is written a little after the status changes.
+    let sales = eventually("Orders rows", 30, || async {
+        let rows = w.memory.tab("Orders").rows;
         lines.iter().all(|line| has(&rows, line)).then_some(rows)
     })
     .await;
-    let earlier_reviews = history
+    let earlier_reviews = sales
         .iter()
         .skip(1)
         .filter(|r| {
@@ -956,29 +956,29 @@ async fn books(w: &World) {
         .unwrap();
     assert!(strays >= 3, "the strays of customers 4, 7 and 18: {strays}");
     assert_eq!(
-        history.iter().filter(|r| r[8] == "stray payment").count() as i64,
+        sales.iter().filter(|r| r[8] == "stray payment").count() as i64,
         strays,
-        "{history:?}"
+        "{sales:?}"
     );
     assert_eq!(
-        history.len() as i64 - 1,
+        sales.len() as i64 - 1,
         lines.len() as i64 + earlier_reviews as i64 + strays,
-        "{history:?}"
+        "{sales:?}"
     );
     let mut seen = std::collections::HashSet::new();
-    for row in &history[1..] {
+    for row in &sales[1..] {
         assert!(
             seen.insert((row[1].clone(), row[2].clone(), row[8].clone())),
             "duplicate {row:?}"
         );
     }
     assert!(
-        history.iter().any(|r| r[8] == "manual review"),
-        "a manual review is in History"
+        sales.iter().any(|r| r[8] == "manual review"),
+        "a manual review is on the Orders tab"
     );
-    // History records what an order cost (15 USDT a cap); an overpayment is visible
+    // The tab records what an order cost (15 USDT a cap); an overpayment is visible
     // only on-chain.
-    for row in history.iter().filter(|r| r[2] == "cap") {
+    for row in sales.iter().filter(|r| r[2] == "cap") {
         let quantity: f64 = row[4].parse().unwrap();
         assert_eq!(row[5], (15.0 * quantity).to_string(), "{row:?}");
     }
@@ -1143,7 +1143,7 @@ async fn execute(w: &World, anvil: &Anvil, plan: &Value) {
     let mut fees = 0;
     for (step, state) in steps.iter().zip(states) {
         assert_eq!(state["state"], "confirmed", "{state} in {plan}");
-        let receipt = anvil.receipt(state["detail"].as_str().unwrap()).await;
+        let receipt = anvil.receipt(state["hash"].as_str().unwrap()).await;
         assert_eq!(receipt["status"], "0x1", "{receipt}");
         let fee = quantity(&receipt["gasUsed"]) * quantity(&receipt["effectiveGasPrice"]);
         let ceiling: u128 = step["maximum_fee"].as_str().unwrap().parse().unwrap();

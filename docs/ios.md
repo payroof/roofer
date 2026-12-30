@@ -35,6 +35,6 @@ Once per iPhone:
 Keep the Mac's address fixed (a DHCP reservation on the router): it is built into the
 iPhone app and kept in projects created from it. The iPhone and the Mac must be on the same
 Wi-Fi. Storefronts are `http://<slug>.<suffix>`, which only the Mac resolves: open them
-there. macOS may ask to allow incoming connections for `payroof` and `stortop`.
+there. macOS may ask to allow incoming connections for `payroof` and `stor`.
 
 If no team is found, sign in under Xcode → Settings → Accounts or set `PAYROOF_APPLE_TEAM`.

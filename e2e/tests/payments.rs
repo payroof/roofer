@@ -638,7 +638,7 @@ async fn collect_asset(books: &Books, anvil: &Anvil, token: Option<&str>, ledger
     let mut gas = 0;
     if token.is_none() {
         for step in progress["steps"].as_array().unwrap() {
-            let receipt = anvil.receipt(step["detail"].as_str().unwrap()).await;
+            let receipt = anvil.receipt(step["hash"].as_str().unwrap()).await;
             gas += quantity(&receipt["gasUsed"]) * quantity(&receipt["effectiveGasPrice"]);
         }
     }

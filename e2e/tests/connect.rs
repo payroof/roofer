@@ -36,16 +36,10 @@ async fn a_store_made_on_stors_page_is_connected_with_a_key_from_the_wallet() {
             .unwrap(),
     );
     stortop::source::sync(&app, &store).await.expect("sync");
-    let payments = memory.tab("Payments");
-    assert_eq!(
-        (payments.rows[1][1].as_str(), payments.rows[2][1].as_str()),
-        ("", "")
-    );
-    assert!(
-        payments.rows[3][1].starts_with("Add the URL and KEY"),
-        "{:?}",
-        payments.rows[3]
-    );
+    let setting = |name: &str| memory.setting("Payments", name);
+    assert_eq!((setting("URL"), setting("KEY")), Default::default());
+    let status = memory.setting("Store", "STATUS");
+    assert!(status.starts_with("Add the URL and KEY"), "{status}");
 
     // 2. The Wallet's project; New store is refused, Connect store gives URL and KEY.
     let (p, s) = (payroof.clone(), stor.clone());
@@ -97,34 +91,19 @@ async fn a_store_made_on_stors_page_is_connected_with_a_key_from_the_wallet() {
     );
 
     // 3. Pasted into the Payments tab: Stor connects and lists the project's tokens.
-    memory.set("Payments", 1, 1, url);
-    memory.set("Payments", 2, 1, key);
+    memory.set_setting("Payments", "URL", url);
+    memory.set_setting("Payments", "KEY", key);
     stortop::source::sync(&app, &store).await.expect("sync");
     assert_eq!(
-        memory.tab("Payments").rows[3][1],
-        "Tokens added; prices follow in a moment"
-    );
-    assert!(
-        memory
-            .tab("Tokens")
-            .rows
-            .iter()
-            .any(|r| r.get(2).is_some_and(|a| *a == anvil.native())),
-        "{:?}",
-        memory.tab("Tokens").rows
+        memory.setting("Store", "STATUS"),
+        "Tokens added, prices follow in a moment"
     );
     // A USD rate typed in, as the merchant would where CoinGecko has none (Anvil ETH).
-    let row = memory
-        .tab("Tokens")
-        .rows
-        .iter()
-        .position(|r| r.get(2).is_some_and(|a| *a == anvil.native()))
-        .unwrap();
-    memory.set("Tokens", row, 4, "3000");
+    memory.set_rate(&anvil.native(), "3000");
     stortop::source::sync(&app, &store).await.expect("sync");
-    // Every sample product Stor wrote below the Catalog's header is live.
-    let products = memory.tab("Catalog").rows.len() - 1;
-    let status = &memory.tab("Payments").rows[3][1];
+    // Every sample product Stor wrote below the header of Products is live.
+    let products = memory.tab("Products").rows.len() - 1;
+    let status = memory.setting("Store", "STATUS");
     assert!(
         status.starts_with(&format!("Live · {products} products")),
         "{status}"

@@ -151,17 +151,17 @@ impl Ctx {
         // No public wildcard DNS (it fails behind routers that drop private answers).
         let store_suffix = LOCAL_SUFFIX.to_string();
         let wallet_app =
-            root.join("wallet/target/apple-macosx-local/Build/Products/Debug/PayroofWallet.app");
+            root.join("wallet/target/apple-macosx-local/Build/Products/Debug/Payroof.app");
         Ok(Ctx {
             logs: state.join("logs"),
             wallet_dir: state.join("wallet"),
             wallet_container_dir: home.join(
                 "Library/Containers/top.payroof.wallet.local/Data/Library/Application Support/PayroofWallet-Local",
             ),
-            wallet_bin: wallet_app.join("Contents/MacOS/PayroofWallet"),
+            wallet_bin: wallet_app.join("Contents/MacOS/Payroof"),
             wallet_app,
             payroof_bin: root.join("payroof/target/release/payroof"),
-            stor_bin: root.join("stor/target/release/stortop"),
+            stor_bin: root.join("stor/target/release/stor"),
             real_networks: root.join("payroof/config/payroof.example.toml"),
             tokens: state.join("tokens.tsv"),
             state,

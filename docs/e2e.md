@@ -21,9 +21,9 @@ tests do not conflict with a running `roofer up`.
 2. The Wallet creates the project's store on Stor (`stortop`, embedded with an in-memory
    sheet source, since Google Sheets is not reachable from a test).
 3. Stor syncs the sheet, connects to Payroof and registers its webhook.
-4. A customer checks out on the storefront host and pays the order address on Anvil.
-5. Payroof confirms the transfer and signs a webhook; Stor delivers the order and
-   appends it to History.
+4. Two customers check out the same product and pay to its one address on Anvil.
+5. Payroof confirms the transfers and signs webhooks; Stor tells the orders apart by their
+   exact amount, delivers them and lists them on the Orders tab.
 6. The Wallet reads the project's address list and derives the same payment address from
    its own keys.
 
@@ -69,14 +69,14 @@ values):
    payment made in time and still unconfirmed when the window ends (stays `seen`, then
    delivered).
 5. Forged, stale, replayed and mismatched webhooks.
-6. Stock counters, allocations, payments and History agree.
+6. Stock counters, allocations, payments and the Orders tab agree.
 7. The Wallet reads the paid addresses and derives them (never its own Receive addresses),
    reads the balances customers paid, sends all USDT from addresses without gas through its
    Send session (the merchant's own address pays the gas), and sends 9 tokens from addresses
    holding 1.3, 3.5, 5.8, 2.1 and 6.4 (only the last with ETH) for each kind of token: a
    top-up, an EIP-3009 authorization or a permit pays the gas.
 
-History has a row for each confirmed stray payment as well as for each status an order
+The Orders tab has a row for each confirmed stray payment as well as for each status an order
 reached.
 
 Correctness checks are collected and reported together, so one run lists every defect.

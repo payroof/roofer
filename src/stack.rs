@@ -36,9 +36,9 @@ impl Service {
     }
 }
 
-/// The databases this release creates (Payroof 0.10, Stor 0.6). Their schemas have no upgrade
+/// The databases this release creates (Payroof 0.10, Stor 0.10). Their schemas have no upgrade
 /// path: a state directory of another format must be reset.
-const DATA_FORMAT: &str = "payroof-0.10 stor-0.6";
+const DATA_FORMAT: &str = "payroof-0.10 stor-0.10";
 
 /// About a dollar of the local coin keeps a payment address for good.
 const NATIVE_RETAIN_MINIMUM: &str = "500000000000000";
@@ -116,8 +116,8 @@ impl Ctx {
             .any(|name| self.state.join(name).exists());
         if old {
             bail!(
-                ".local/manual holds the chain and databases of an earlier release, which Payroof 0.7 \
-                 and Stor 0.5 cannot open. Run roofer reset --yes (Wallet data and keys are kept), then \
+                ".local/manual holds the chain and databases of an earlier release, which Payroof \
+                 and Stor cannot open any more. Run roofer reset --yes (Wallet data and keys are kept), then \
                  roofer up"
             );
         }
@@ -133,8 +133,8 @@ impl Ctx {
                 "PAYROOF_ALTCHA",
                 "PAYROOF_CURSOR",
                 "PAYROOF_MASTER",
-                "STORTOP_MASTER",
-                "STORTOP_ALTCHA",
+                "STOR_MASTER",
+                "STOR_ALTCHA",
             ] {
                 text.push_str(&format!("{k}_KEY={}\n", sys::random_hex32()?));
             }
@@ -142,7 +142,7 @@ impl Ctx {
         }
         sys::chmod(&secrets, 0o600)?;
         let all = std::fs::read_to_string(&secrets)?;
-        for (prefix, file) in [("PAYROOF_", "payroof.env"), ("STORTOP_", "stor.env")] {
+        for (prefix, file) in [("PAYROOF_", "payroof.env"), ("STOR_", "stor.env")] {
             let lines: String = all
                 .lines()
                 .filter(|l| l.starts_with(prefix))
@@ -566,7 +566,7 @@ request_timeout_seconds = 120
             );
         } else if query("--getglobalstate") {
             ui::ok(
-                "macOS firewall on: allow incoming connections for anvil, payroof and stortop when asked",
+                "macOS firewall on: allow incoming connections for anvil, payroof and stor when asked",
             );
         }
         Ok(())

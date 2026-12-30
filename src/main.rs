@@ -334,18 +334,19 @@ fn guide(c: &Ctx) {
  5. {s5}: create an empty Google Sheet and share it as Editor with the account shown in
     Wallet → Settings → Project → Stor (the service account in STOR_GOOGLE_CREDENTIALS).
     Paste the sheet's link, keep or change the address (e.g. shop) → Create. Stor adds the
-    tabs Catalog (samples), Branding, Payments (URL and KEY filled in by the Wallet), History
-    and Stats.
- 6. {s6}: Catalog rows are products (32 samples to start). Price is
-    one per line: \"25 USD\" (converted with the Tokens tab's USD rates) or \"25 USDC\" (exactly
+    tabs Store (its STATUS says how the store is doing), Products (samples), Posts, Payments (URL
+    and KEY filled in by the Wallet), Tokens, Orders, Stats and some more.
+ 6. {s6}: Products rows are products (samples to start). Price is
+    \"25 USD\" (converted with the Tokens tab's USD rates) or \"25 USDC\" (exactly
     that, on every network the Tokens tab lists USDC for, Anvil included). Tokens lists each
-    accepted token by its exact asset, with a USD rate (CoinGecko formula, or typed in).
-    Stor reads the sheet every 30 s here and writes the outcome to Payments → STATUS
-    (\"Live · 32 products\", or what to fix).
+    accepted token by its exact asset, with a USD rate (read from CoinGecko by its ID there,
+    or typed in where there is none, as for Anvil's tokens).
+    Stor reads the sheet every 30 s here and writes the outcome to Store → STATUS
+    (\"Live · 11 products\", or what to fix).
  7. {s7}: open http://shop.{suffix} → a product (own page, e.g.
-    http://shop.{suffix}/p/guide) → add to the bag → pay with a token and network; for a
+    http://shop.{suffix}/p/starter-guide) → add to the bag → pay with a token and network; for a
     test purchase pick Anvil (e.g. USDC · Anvil) → checkout shows amount, network, address and a
-    QR code. Wallet → Buyer account → Send → the same asset on Anvil, paste the checkout address
+    QR code. All orders of a product share its address and differ in their exact amount. Wallet → Buyer account → Send → the same asset on Anvil, paste the checkout address
     and the exact amount → Review → Confirm & sign locally. With 2 s blocks and 2 confirmations
     the order turns Delivered within ~10 s (roofer mine 3 speeds it up).
     No wallet at hand? roofer send USDC 5 0xCHECKOUT_ADDRESS pays from the faucet.
@@ -375,10 +376,10 @@ fn guide(c: &Ctx) {
 {notes}
  - Stor reads Payroof's tokens on every sync, so tokens added with roofer token add can be
    used in the sheet's prices right away. A product resolves to at most 32 payment options.
- - Paid orders are appended to the sheet's History tab; its Stats tab charts them.
+ - Paid orders are appended to the sheet's Orders tab; its Stats tab charts them.
  - Phone: on the same Wi-Fi, the Wallet reaches Payroof and Stor ({stor}) by address.
    Storefronts are http://<slug>.{suffix}, which only this Mac resolves: open them here.
-   macOS may ask to allow incoming connections for payroof and stortop. Anyone on the network can reach these test services (including the
+   macOS may ask to allow incoming connections for payroof and stor. Anyone on the network can reach these test services (including the
    Anvil chain with its unlocked test accounts) while they run;
    PAYROOF_BIND_HOST=127.0.0.1 keeps them on this Mac.
  - The Wallet locks after 5 minutes without activity (or when the Mac sleeps); switching to

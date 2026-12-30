@@ -85,28 +85,64 @@ impl Memory {
             .cloned()
             .unwrap_or_else(|| panic!("no tab {title}"))
     }
-    pub fn set(&self, title: &str, row: usize, column: usize, value: &str) {
+    /// Changes a tab, as a merchant does in the sheet.
+    fn edit<T>(&self, title: &str, change: impl FnOnce(&mut Vec<Vec<String>>) -> T) -> T {
         let mut sheets = self.sheets.lock().unwrap();
         let tab = sheets
             .get_mut(SHEET)
             .unwrap()
             .iter_mut()
             .find(|t| t.title == title)
-            .unwrap();
-        write(&mut tab.rows, row, column, value.into());
+            .unwrap_or_else(|| panic!("no tab {title}"));
+        change(&mut tab.rows)
+    }
+    /// Writes the cell of `row` under the column called `column`.
+    pub fn set(&self, title: &str, row: usize, column: &str, value: &str) {
+        self.edit(title, |rows| {
+            let column = position(rows, column);
+            write(rows, row, column, value.into());
+        });
+    }
+    /// The value of a setting on the Store or Payments tab.
+    pub fn setting(&self, title: &str, name: &str) -> String {
+        self.edit(title, |rows| {
+            let row = setting(rows, name);
+            rows[row].get(1).cloned().unwrap_or_default()
+        })
+    }
+    pub fn set_setting(&self, title: &str, name: &str, value: &str) {
+        self.edit(title, |rows| {
+            let row = setting(rows, name);
+            write(rows, row, 1, value.into());
+        });
+    }
+    /// Types a USD rate for `asset` on the Tokens tab, in place of CoinGecko's.
+    pub fn set_rate(&self, asset: &str, rate: &str) {
+        let row = self.edit("Tokens", |rows| {
+            let column = position(rows, "Asset");
+            rows.iter()
+                .position(|r| r.get(column).is_some_and(|a| a == asset))
+                .unwrap_or_else(|| panic!("{asset} on the Tokens tab: {rows:?}"))
+        });
+        self.set("Tokens", row, "CoinGecko", "");
+        self.set("Tokens", row, "USD rate", rate);
     }
     /// Replaces every row below the header.
-    pub fn replace_rows(&self, title: &str, rows: Vec<Vec<String>>) {
-        let mut sheets = self.sheets.lock().unwrap();
-        let tab = sheets
-            .get_mut(SHEET)
-            .unwrap()
-            .iter_mut()
-            .find(|t| t.title == title)
-            .unwrap();
-        tab.rows.truncate(1);
-        tab.rows.extend(rows);
+    pub fn replace_rows(&self, title: &str, new: Vec<Vec<String>>) {
+        self.edit(title, |rows| {
+            rows.truncate(1);
+            rows.extend(new);
+        });
     }
+}
+fn position(rows: &[Vec<String>], column: &str) -> usize {
+    stortop::source::sheet::find(rows, column)
+        .unwrap_or_else(|| panic!("no column {column}: {:?}", rows.first()))
+}
+fn setting(rows: &[Vec<String>], name: &str) -> usize {
+    rows.iter()
+        .position(|r| r.first().is_some_and(|n| n == name))
+        .unwrap_or_else(|| panic!("no setting {name}: {rows:?}"))
 }
 fn write(rows: &mut Vec<Vec<String>>, row: usize, column: usize, value: String) {
     if rows.len() <= row {
@@ -121,8 +157,10 @@ fn render(cell: &Cell) -> String {
     match cell {
         Cell::Header(s) | Cell::Text(s) | Cell::Formula(s) => s.clone(),
         Cell::Number(n) => n.to_string(),
-        Cell::Date(d) => d.to_string(),
+        // Days since the end of 1899, as Google Sheets counts them.
+        Cell::Date(d) => (*d as f64 / 86_400.0 + 25_569.0).to_string(),
         Cell::Check(ticked) => ticked.to_string(),
+        Cell::Empty => String::new(),
     }
 }
 impl Source for Memory {
@@ -175,10 +213,12 @@ impl Source for Memory {
             for change in changes {
                 match change {
                     Change::Add { tab, title } => tabs.push(Tab {
-                        id: *tab,
                         title: title.clone(),
-                        rows: Vec::new(),
+                        ..Tab::of(*tab, Vec::new())
                     }),
+                    Change::Map { tab, merges, .. } => {
+                        tabs.iter_mut().find(|t| t.id == *tab).unwrap().merges = merges.clone();
+                    }
                     Change::Rename { tab, title } => {
                         tabs.iter_mut().find(|t| t.id == *tab).unwrap().title = title.clone()
                     }
@@ -200,7 +240,8 @@ impl Source for Memory {
                         t.rows
                             .extend(rows.iter().map(|r| r.iter().map(render).collect()));
                     }
-                    Change::Stats { .. } | Change::Mark { .. } => {}
+                    // Looks, statistics and the store's mark: nothing the tests read.
+                    Change::Format { .. } | Change::Stats { .. } | Change::Mark { .. } => {}
                 }
             }
             Ok(())
@@ -756,6 +797,7 @@ trusted_proxies = ["127.0.0.1/32"]
         Zeroizing::new(STOR_MASTER),
         Zeroizing::new("system-test-altcha".into()),
         reqwest::Client::builder().no_proxy().build().unwrap(),
+        None,
         vec![memory.clone()],
     );
     stortop::workers::start(app.clone());
@@ -1132,19 +1174,13 @@ impl Merchant {
             .fetch_one(&app.db)
             .await
             .unwrap();
-        let tokens = memory.tab("Tokens");
         for (asset, rate) in rates {
-            let row = tokens
-                .rows
-                .iter()
-                .position(|r| r.get(2).is_some_and(|a| a == asset))
-                .unwrap_or_else(|| panic!("{asset} on the Tokens tab: {:?}", tokens.rows));
-            memory.set("Tokens", row, 4, rate);
+            memory.set_rate(asset, rate);
         }
         if let Some(catalog) = catalog {
-            memory.replace_rows("Catalog", catalog);
-            // Stor's sample Content row for members names a sample product.
-            memory.replace_rows("Content", Vec::new());
+            memory.replace_rows("Products", catalog);
+            // Stor's sample posts name its sample products.
+            memory.replace_rows("Posts", Vec::new());
         }
         let merchant = Merchant {
             books: Books {
@@ -1165,22 +1201,25 @@ impl Merchant {
     }
 }
 
-/// A catalog row: SKU, price, stock; delivery is `code-<sku>`.
+/// A row of the Products tab: goods with a delivery of `code-<sku>`. Each order gets an
+/// address of its own.
 pub fn product(sku: &str, price: &str, stock: u32) -> Vec<String> {
-    vec![
-        sku.to_string(),
-        format!("The {sku}"),
-        format!("A test {sku}"),
-        price.to_string(),
-        stock.to_string(),
-        // Access, From, Until, Ask and Images stay empty; Delivery is the last column.
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        format!("code-{sku}"),
-    ]
+    let role = &stortop::source::sheet::PRODUCTS;
+    let mut row = vec![String::new(); role.columns.len()];
+    for (column, value) in [
+        ("SKU", sku.to_string()),
+        ("Show", "true".into()),
+        ("Title", format!("The {sku}")),
+        ("Type", "goods".into()),
+        ("Price", price.into()),
+        ("Stock", stock.to_string()),
+        ("Description", format!("A test {sku}")),
+        ("Delivery", format!("code-{sku}")),
+        ("Address", "order".into()),
+    ] {
+        row[role.place(column)] = value;
+    }
+    row
 }
 
 /// A Stor webhook as Payroof would sign it, for the tests that forge or replay one.
