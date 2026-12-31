@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-31
+
+For Payroof 0.10 to 0.13, Stor 0.10 and Wallet 0.10.
+
+### Added
+
+- The end-to-end `two_stores` test: one merchant with an `xpub` shop and a `create2` shop, eight
+  customers, two networks. It follows the gas: nobody has any, a sale in the coin pays for some of
+  the token sales or for all, the merchant picks the payer, the payer's coin disappears, a send
+  is interrupted and resumed, and one shop's sales pay for the other's collection.
+
 ## [0.5.0] - 2026-12-30
 
 For Payroof 0.10 to 0.13, Stor 0.10 and Wallet 0.9.

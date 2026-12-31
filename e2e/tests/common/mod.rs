@@ -1031,7 +1031,18 @@ pub fn parse(text: &str) -> Value {
 
 /// Connects account 0 to the project `shop` on `origin`. Blocking.
 pub fn connect_project(wallet: &Wallet, origin: &str, mode: &str, chains: &[Network]) -> Value {
-    let request = json!({"origin": origin, "name": PROJECT, "slot": 0, "mode": mode,
+    connect_account(wallet, 0, origin, mode, chains)
+}
+
+/// Connects the account `slot` to its project `shop` on `origin`. Blocking.
+pub fn connect_account(
+    wallet: &Wallet,
+    slot: u32,
+    origin: &str,
+    mode: &str,
+    chains: &[Network],
+) -> Value {
+    let request = json!({"origin": origin, "name": PROJECT, "slot": slot, "mode": mode,
                          "chains": chains});
     let answer = parse(
         &wallet

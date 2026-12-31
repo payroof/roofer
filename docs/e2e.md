@@ -82,6 +82,25 @@ reached.
 Correctness checks are collected and reported together, so one run lists every defect.
 Payment windows are ended early by moving `expires_at` instead of waiting an hour.
 
+## `two_stores`
+
+`e2e/tests/two_stores.rs` runs two shops of one merchant from one wallet, on two Anvil chains:
+the first on `bip32` addresses, the second on `create2` deposit contracts. Their servers use
+Payroof's API with a delegated token and check each webhook's signature; eight customers pay from
+wallets of their own.
+
+1. Only token sales: no address holds gas. Send says so, and there is nothing to confirm.
+2. A small sale in the coin pays for one of two transfers; the wallet says how much can go now.
+3. Larger ones pay for all. The merchant picks another payer, which also holds the token and keeps
+   the gas of its own transfer; the choice does not touch the other network.
+4. The chosen payer's coin disappears between review and confirmation: no token moves, and the
+   send works again with another payer.
+5. Chosen addresses are gathered on one payment address, one is left out, and a wallet restored
+   from the words finishes a send that was interrupted after its top-ups.
+6. The deposit shop cannot collect without gas; the first shop's coin pays for it. A deposit that
+   is paid again after it was collected is collected again.
+7. Everything left of the first shop goes out, tokens before the coin that pays for them.
+
 ## Other tests
 
 `e2e/tests/connect.rs` and `e2e/tests/send_max.rs` cover connecting a store made on Stor's
