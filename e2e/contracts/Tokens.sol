@@ -189,3 +189,70 @@ contract TetherToken {
         emit Transfer(from, to, value);
     }
 }
+
+/// A token with an issuer who can freeze an address (like USDC and USDT) and may charge for
+/// transfers (like USDT could). No permits.
+contract IssuerToken {
+    string public name;
+    string public symbol;
+    uint8 public immutable decimals;
+    uint256 public totalSupply;
+    address private immutable issuer;
+    uint256 public feeBps;
+    mapping(address => uint256) public balanceOf;
+    mapping(address => bool) public frozen;
+
+    event Transfer(address indexed from, address indexed to, uint256 value);
+
+    constructor(string memory name_, string memory symbol_, uint8 decimals_, uint256 supply) {
+        name = name_;
+        symbol = symbol_;
+        decimals = decimals_;
+        issuer = msg.sender;
+        totalSupply = supply;
+        balanceOf[msg.sender] = supply;
+        emit Transfer(address(0), msg.sender, supply);
+    }
+
+    function setFrozen(address account, bool value) external {
+        require(msg.sender == issuer, "issuer");
+        frozen[account] = value;
+    }
+
+    function setFee(uint256 bps) external {
+        require(msg.sender == issuer, "issuer");
+        feeBps = bps;
+    }
+
+    function transfer(address to, uint256 value) external returns (bool) {
+        require(!frozen[msg.sender] && !frozen[to], "frozen");
+        require(balanceOf[msg.sender] >= value, "balance");
+        uint256 fee = value * feeBps / 10000;
+        balanceOf[msg.sender] -= value;
+        balanceOf[to] += value - fee;
+        balanceOf[issuer] += fee;
+        emit Transfer(msg.sender, to, value - fee);
+        if (fee > 0) emit Transfer(msg.sender, issuer, fee);
+        return true;
+    }
+}
+
+/// Pays many addresses in one transaction, as an exchange does with its withdrawals.
+contract Batch {
+    receive() external payable {}
+
+    function payTokens(address token, address[] calldata to, uint256[] calldata amounts) external {
+        for (uint256 i; i < to.length; ++i) {
+            // Tether returns nothing.
+            (bool ok,) = token.call(abi.encodeWithSignature("transfer(address,uint256)", to[i], amounts[i]));
+            require(ok, "payment");
+        }
+    }
+
+    function payCoin(address[] calldata to, uint256[] calldata amounts) external payable {
+        for (uint256 i; i < to.length; ++i) {
+            (bool ok,) = to[i].call{value: amounts[i]}("");
+            require(ok, "payment");
+        }
+    }
+}

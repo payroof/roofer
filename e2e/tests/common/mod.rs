@@ -4,6 +4,8 @@
 //! merchant's Payroof Wallet and customers' browsers.
 #![allow(dead_code)]
 
+pub mod shop;
+
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -357,6 +359,25 @@ impl Anvil {
         let r = self.send(from, Some(token), 0, &data).await;
         r["transactionHash"].as_str().unwrap().into()
     }
+    /// Calls a contract's function, given as `cast` takes it, from an unlocked account.
+    pub async fn call(&self, from: &str, to: &str, wei: u128, function: &[&str]) -> String {
+        let output = Command::new("cast")
+            .arg("calldata")
+            .args(function)
+            .output()
+            .expect("cast on PATH (Foundry)");
+        assert!(output.status.success(), "cast calldata {function:?}");
+        let data = String::from_utf8(output.stdout).unwrap();
+        let data = data.trim().trim_start_matches("0x");
+        let receipt = self.send(from, Some(to), wei, data).await;
+        receipt["transactionHash"].as_str().unwrap().into()
+    }
+    /// Mines this many blocks at once.
+    pub async fn mine(&self, blocks: u32) {
+        for _ in 0..blocks {
+            self.rpc("evm_mine", json!([])).await;
+        }
+    }
     pub async fn balance(&self, address: &str) -> u128 {
         quantity(&self.rpc("eth_getBalance", json!([address, "latest"])).await)
     }
@@ -474,12 +495,16 @@ pub enum Kind {
     Plain,
     /// Like Tether's USDT on Ethereum: no return values.
     Tether,
+    /// Its deployer may freeze addresses and charge for transfers.
+    Issuer,
 }
 
 /// Creation code of each test token contract, compiled with `solc`.
 pub struct Contracts {
     token: String,
     tether: String,
+    issuer: String,
+    batch: String,
 }
 impl Contracts {
     pub fn compile() -> Self {
@@ -513,7 +538,13 @@ impl Contracts {
         Contracts {
             token: bin("Token"),
             tether: bin("TetherToken"),
+            issuer: bin("IssuerToken"),
+            batch: bin("Batch"),
         }
+    }
+    /// Deploys the contract that pays many addresses at once.
+    pub async fn deploy_batch(&self, anvil: &Anvil, from: &str) -> String {
+        anvil.deploy(from, &self.batch).await
     }
     /// Deploys a token, its whole supply to `from`.
     pub async fn deploy(
@@ -527,9 +558,13 @@ impl Contracts {
         let supply = 10u128.pow(12) * 10u128.pow(decimals);
         let name = format!("Test {symbol}");
         let code = match kind {
-            Kind::Tether => format!(
+            Kind::Tether | Kind::Issuer => format!(
                 "{}{}",
-                self.tether,
+                if matches!(kind, Kind::Tether) {
+                    &self.tether
+                } else {
+                    &self.issuer
+                },
                 abi(&[
                     Arg::Str(&name),
                     Arg::Str(symbol),

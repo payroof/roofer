@@ -5,6 +5,18 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2027-01-02
+
+For Payroof 0.10 to 0.13, Stor 0.10 to 0.14 and Wallet 0.11.
+
+### Added
+
+- The end-to-end `scenarios`: ten merchants who are paid and get their money out while something goes
+  wrong. Hundreds of token payments without gas on an `xpub` and on deposit contracts, an exchange
+  that pays many orders in one transaction, a frozen address, a token that charges for transfers, a
+  replaced block, spam and dust, a poker seat that is paid during a collection, an outage of the
+  shop and of Payroof, a fee spike and two phones with the same words.
+
 ## [0.6.0] - 2026-12-31
 
 For Payroof 0.10 to 0.13, Stor 0.10 and Wallet 0.10.

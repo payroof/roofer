@@ -101,6 +101,23 @@ wallets of their own.
    is paid again after it was collected is collected again.
 7. Everything left of the first shop goes out, tokens before the coin that pays for them.
 
+## `scenarios`
+
+`e2e/tests/scenarios.rs` tells ten short stories of merchants, each on an Anvil chain of its own:
+
+| Merchant | What happens |
+| --- | --- |
+| Coffee shop, `xpub` | 230 customers pay in USDC and one in the coin; two sends move everything with that gas |
+| Game, `create2` | 230 deposits; the merchant collects as far as the gas goes, then the rest, without a refresh |
+| Shop paid from an exchange | One transaction pays six orders, one of them twice; coin sent by a contract is found by the full check |
+| Both modes | The issuer freezes one address: the others are paid out, and it follows once it is free |
+| Both modes | The token charges for transfers: what arrives is what the collection announced |
+| Shop, reorg | The block of a payment is replaced: `orphaned`, paid again, counted once |
+| Charity | Transfers of nothing, an unknown token and dust: no false webhook, and dust stays |
+| Poker room, `create2` | One address per seat, paid in two tokens and the coin, also during the review |
+| Shop, outage | The shop and Payroof are down while customers pay: each payment is told once |
+| Two phones | The fee spikes after the review, then two wallets with the same words send at once |
+
 ## Other tests
 
 `e2e/tests/connect.rs` and `e2e/tests/send_max.rs` cover connecting a store made on Stor's
